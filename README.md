@@ -602,8 +602,11 @@ curl -X POST http://localhost:8080/v1/admin/limits \
 ## テスト実行
 
 ```bash
-# 全ユニットテストの実行 (キャッシュ無効・外部依存なし)
+# 全ユニットテスト & インメモリ契約テストの実行 (キャッシュ無効・外部依存なし)
 go test -v -count=1 ./...
+
+# 契約テスト (C-5) の実行
+go test -v -run TestContract_SecurityAndMultiTenant ./tests
 
 # CGO_ENABLED=0 でのビルド検証 (静的バイナリ / distroless 対応)
 CGO_ENABLED=0 go build -o ./bin/server ./cmd/server
@@ -617,6 +620,8 @@ CGO_ENABLED=0 go build -o ./bin/server ./cmd/server
 
 - [システムアーキテクチャ詳細](docs/architecture.md) — 全体構造、データフロー、コンポーネント設計
 - [API リファレンス](docs/api-reference.md) — 全エンドポイントの詳細仕様とスキーマ
+- [バージョン固定と互換性規約 (C-7)](docs/versioning_and_compatibility.md)（[日本語版](docs/ja/versioning_and_compatibility.md)） — SemVer 2.0.0、互換性保証、タグピン留め
+- [契約テスト & CI 自動化ガイド (C-5)](docs/contract_testing_and_ci.md)（[日本語版](docs/ja/contract_testing_and_ci.md)） — 2層契約テスト構造、CI ワークフロー
 - [認証 & テナント解決仕様](docs/auth-and-virtual-keys.md) — ヘッダー解決、管理者認証、透過タグ
 - [課金プラン & クォータ制御仕様](docs/billing-and-quota.md) — トークンメータリング、コスト算出、上限遮断ルール
 - [DynamoDB スキーマ設計](docs/dynamodb-schema.md) — Single Table Design、PK/SK 構造、GSI 設計
@@ -630,8 +635,8 @@ CGO_ENABLED=0 go build -o ./bin/server ./cmd/server
 
 ## 関連プロジェクト
 
-- [**Tollgate**](https://github.com/northfieldzz/tollgate) — マルチテナント向け高パフォーマンス API キー管理・レート制限プロキシゲートウェイ（Kura の前段に配置して併用可能。併用は任意）。
-- [**Portico**](https://github.com/northfieldzz/portico) — エンタープライズ向け MCP (Model Context Protocol) ゲートウェイ・オーケストレーター（併用は任意）。
+- [**Tollgate**](https://github.com/kanmon-hq/tollgate) — マルチテナント向け高パフォーマンス API キー管理・レート制限プロキシゲートウェイ（Kura の前段に配置して併用可能。併用は任意）。
+- [**Portico**](https://github.com/kanmon-hq/portico) — エンタープライズ向け MCP (Model Context Protocol) ゲートウェイ・オーケストレーター（併用は任意）。
 
 ---
 

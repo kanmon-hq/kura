@@ -79,6 +79,7 @@ func (u *authUseCase) AuthenticateRequest(
 	environment := getHeaderFast(r.Header, "X-Environment")
 	feature := getHeaderFast(r.Header, "X-Feature")
 	tagsHeader := getHeaderFast(r.Header, "X-Tags")
+	allowedModelsHeader := getHeaderFast(r.Header, "X-Allowed-Models")
 
 	// サービス識別子の必須検証 (トレーサビリティ担保のため暗黙のフォールバックは行わず 400 で即時拒否)
 	if serviceID == "" {
@@ -128,6 +129,9 @@ func (u *authUseCase) AuthenticateRequest(
 		Environment:   environment,
 		Feature:       feature,
 	}
+	if allowedModelsHeader != "" {
+		tenantCtx.AllowedModels = parseCommaSeparated(allowedModelsHeader)
+	}
 	if tagsHeader != "" {
 		tenantCtx.Tags = parseTagsHeader(tagsHeader)
 	}
@@ -173,19 +177,24 @@ func (u *authUseCase) AuthenticateRequest(
 
 	// 5. テナント個別の月次コスト上限超過判定 (設定されている場合)
 	if tenantCtx.TenantID != "" {
-		if tenantCfg, _ := u.costStore.GetTenantConfig(ctx, tenantCtx.ServiceID, tenantCtx.TenantID); tenantCfg != nil && tenantCfg.CostLimit > 0 {
-			tenantCost, _, _ := u.costStore.GetTenantCost(ctx, tenantCtx.ServiceID, tenantCtx.TenantID, currentMonth)
-			if tenantCost >= tenantCfg.CostLimit {
-				if negCacher != nil {
-					negCacher.MarkNegativeCached(tenantCtx.ServiceID, tenantCtx.TenantID, time.Now())
+		if tenantCfg, _ := u.costStore.GetTenantConfig(ctx, tenantCtx.ServiceID, tenantCtx.TenantID); tenantCfg != nil {
+			if tenantCfg.CostLimit > 0 || tenantCfg.BillingType != "" {
+				billingType = string(tenantCfg.EffectiveBillingType())
+			}
+			if tenantCfg.CostLimit > 0 {
+				tenantCost, _, _ := u.costStore.GetTenantCost(ctx, tenantCtx.ServiceID, tenantCtx.TenantID, currentMonth)
+				if tenantCost >= tenantCfg.CostLimit {
+					if negCacher != nil {
+						negCacher.MarkNegativeCached(tenantCtx.ServiceID, tenantCtx.TenantID, time.Now())
+					}
+					return nil, entity.NewStandardError(
+						http.StatusTooManyRequests,
+						entity.ErrorTypeQuotaExceeded,
+						fmt.Sprintf("Monthly cost quota exceeded for tenant %s (service %s). Limit: $%.2f, Total Used: $%.4f",
+							tenantCtx.TenantID, tenantCtx.ServiceID, tenantCfg.CostLimit, tenantCost),
+						"quota_exceeded",
+					)
 				}
-				return nil, entity.NewStandardError(
-					http.StatusTooManyRequests,
-					entity.ErrorTypeQuotaExceeded,
-					fmt.Sprintf("Monthly cost quota exceeded for tenant %s (service %s). Limit: $%.2f, Total Used: $%.4f",
-						tenantCtx.TenantID, tenantCtx.ServiceID, tenantCfg.CostLimit, tenantCost),
-					"quota_exceeded",
-				)
 			}
 		}
 	}
@@ -242,6 +251,23 @@ func parseTagsHeader(header string) map[string]string {
 		}
 	}
 	return tags
+}
+
+// parseCommaSeparated はカンマ区切りの文字列をトリムしてスライスに分割する
+func parseCommaSeparated(header string) []string {
+	header = strings.TrimSpace(header)
+	if header == "" {
+		return nil
+	}
+	parts := strings.Split(header, ",")
+	res := make([]string, 0, len(parts))
+	for _, p := range parts {
+		p = strings.TrimSpace(p)
+		if p != "" {
+			res = append(res, p)
+		}
+	}
+	return res
 }
 
 func (u *authUseCase) GetKeyUsageSummary(ctx context.Context, tenantCtx *entity.TenantContext) (*entity.KeyUsageSummary, error) {
