@@ -13,6 +13,7 @@ import (
 // ChatUseCase はリクエストのプロバイダ解決および転送処理を行うインターフェース
 type ChatUseCase interface {
 	HandleChatCompletion(w http.ResponseWriter, r *http.Request, tenantCtx *entity.TenantContext, req *entity.ChatCompletionRequest)
+	HandleMessages(w http.ResponseWriter, r *http.Request, tenantCtx *entity.TenantContext, bodyBytes []byte)
 	RegisterAdapter(prefix string, adapter service.Adapter)
 	RegisterProviderAdapter(provider string, adapter service.Adapter)
 	SetRouter(router *entity.Router)
@@ -143,3 +144,13 @@ func (u *chatUseCase) HandleChatCompletion(
 
 	u.proxy.ServeForward(w, r, tenantCtx, req, adapter)
 }
+
+func (u *chatUseCase) HandleMessages(
+	w http.ResponseWriter,
+	r *http.Request,
+	tenantCtx *entity.TenantContext,
+	bodyBytes []byte,
+) {
+	u.proxy.ServeMessagesForward(w, r, tenantCtx, bodyBytes)
+}
+

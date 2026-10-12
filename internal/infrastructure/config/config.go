@@ -73,7 +73,7 @@ func Load() *Config {
 		AzureDefaultDeployment:         getEnv("MICROSOFT_FOUNDRY_DEFAULT_DEPLOYMENT", getEnv("FOUNDRY_DEFAULT_DEPLOYMENT", getEnv("AZURE_OPENAI_DEFAULT_DEPLOYMENT", ""))),
 		GeminiAPIKey:                   getEnv("GEMINI_API_KEY", ""),
 		GeminiBaseURL:                  getEnv("GEMINI_BASE_URL", "https://generativelanguage.googleapis.com"),
-		BedrockRegion:                  getEnv("BEDROCK_REGION", getEnv("AWS_REGION", "us-east-1")),
+		BedrockRegion:                  getEnv("BEDROCK_REGION", getEnv("AWS_REGION", "ap-northeast-1")),
 		BedrockAPIKey:                  getEnv("BEDROCK_API_KEY", ""),
 		BedrockEndpoint:                getEnv("BEDROCK_ENDPOINT", ""),
 		DefaultTokenQuota:              getEnvAsInt64("DEFAULT_TOKEN_QUOTA", 1000000), // デフォルト100万トークン

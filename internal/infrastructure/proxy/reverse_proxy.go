@@ -2,13 +2,16 @@ package proxy
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -20,12 +23,15 @@ import (
 
 // LLMProxy は HTTP / SSE ストリーミングリバースプロキシ
 type LLMProxy struct {
-	transport     *http.Transport
-	usageLogger   service.UsageLogger
-	costStore     repository.CostStore
-	usageStore    repository.UsageStore
-	pricingEngine *entity.PricingEngine
-	metrics       *metrics.Metrics
+	transport       *http.Transport
+	usageLogger     service.UsageLogger
+	costStore       repository.CostStore
+	usageStore      repository.UsageStore
+	pricingEngine   *entity.PricingEngine
+	metrics         *metrics.Metrics
+	bedrockRegion   string
+	bedrockEndpoint string
+	bedrockAPIKey   string
 }
 
 // NewLLMProxy は LLMProxy インスタンスを生成する
@@ -56,6 +62,13 @@ func NewLLMProxy(
 		pricingEngine: pricingEngine,
 		metrics:       metricCollector,
 	}
+}
+
+// SetBedrockConfig は Bedrock 接続設定（リージョン、エンドポイント、APIキー）をセットする
+func (p *LLMProxy) SetBedrockConfig(region, endpoint, apiKey string) {
+	p.bedrockRegion = region
+	p.bedrockEndpoint = endpoint
+	p.bedrockAPIKey = apiKey
 }
 
 // CandidateAdapterResolver はプロバイダー名から対応する Adapter を解決する関数型
@@ -589,4 +602,349 @@ func sendError(w http.ResponseWriter, statusCode int, errType, message, vendorCo
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(statusCode)
 	_, _ = w.Write(errResp.ToJSON())
+}
+
+// ServeMessagesForward は Anthropic Messages API 形式のリクエストを Amazon Bedrock へ劣化なしでパススルーする
+func (p *LLMProxy) ServeMessagesForward(
+	w http.ResponseWriter,
+	r *http.Request,
+	tenantCtx *entity.TenantContext,
+	bodyBytes []byte,
+) {
+	p.metrics.IncActive()
+	defer p.metrics.DecActive()
+
+	ctx := r.Context()
+	gatewayStartTime := time.Now()
+
+	requestID := r.Header.Get("X-Request-ID")
+	if requestID == "" {
+		requestID = uuid.New().String()
+	}
+	traceParent := r.Header.Get("traceparent")
+
+	var reqMsg entity.MessagesRequest
+	if err := json.Unmarshal(bodyBytes, &reqMsg); err != nil {
+		sendError(w, http.StatusBadRequest, entity.ErrorTypeInvalidRequest, "Invalid JSON in messages request: "+err.Error(), "")
+		return
+	}
+
+	if reqMsg.Model == "" {
+		sendError(w, http.StatusBadRequest, entity.ErrorTypeInvalidRequest, "model field is required in messages request", "")
+		return
+	}
+
+	// 1. モデルエイリアス解決 (planner, rules, light, etc.)
+	resolvedModel := entity.ResolveModelAlias(reqMsg.Model)
+
+	// 2. 許可モデル制限の検証
+	if tenantCtx != nil && len(tenantCtx.AllowedModels) > 0 {
+		if !entity.ValidateModelAccess(tenantCtx.AllowedModels, resolvedModel) &&
+			!entity.ValidateModelAccess(tenantCtx.AllowedModels, reqMsg.Model) {
+			errResp := entity.NewStandardError(
+				http.StatusForbidden,
+				entity.ErrorTypeInvalidRequest,
+				fmt.Sprintf("Model '%s' is not allowed for this API Key. Allowed models: %v", reqMsg.Model, tenantCtx.AllowedModels),
+				"model_not_allowed",
+			)
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write(errResp.ToJSON())
+			return
+		}
+	}
+
+	// 3. 宛先 URL および認証
+	region := p.bedrockRegion
+	if region == "" {
+		region = "ap-northeast-1"
+	}
+	apiKey := p.bedrockAPIKey
+	baseEndpoint := strings.TrimRight(p.bedrockEndpoint, "/")
+	if baseEndpoint == "" {
+		baseEndpoint = fmt.Sprintf("https://bedrock-mantle.%s.api.aws", region)
+	}
+
+	var targetURL string
+	if strings.HasSuffix(baseEndpoint, "/messages") {
+		targetURL = baseEndpoint
+	} else if strings.HasSuffix(baseEndpoint, "/v1") {
+		targetURL = fmt.Sprintf("%s/messages", baseEndpoint)
+	} else {
+		targetURL = fmt.Sprintf("%s/v1/messages", baseEndpoint)
+	}
+
+	// 4. 生 JSON 内の model フィールドを解決後のモデル名に置換 (tools, thinking, messages 等は完全保持)
+	forwardBody, err := entity.RewriteMessagesModel(bodyBytes, resolvedModel)
+	if err != nil {
+		forwardBody = bodyBytes
+	}
+
+	// 5. アップストリームリクエストの作成
+	targetReq, err := http.NewRequestWithContext(ctx, http.MethodPost, targetURL, bytes.NewReader(forwardBody))
+	if err != nil {
+		sendError(w, http.StatusInternalServerError, entity.ErrorTypeInternalError, "Failed to create upstream request", "")
+		return
+	}
+
+	targetReq.Header.Set("Content-Type", "application/json")
+	if apiKey != "" {
+		targetReq.Header.Set("Authorization", "Bearer "+apiKey)
+		targetReq.Header.Set("x-api-key", apiKey)
+	}
+
+	// Anthropic 固有ヘッダー
+	anthropicVersion := r.Header.Get("anthropic-version")
+	if anthropicVersion == "" {
+		anthropicVersion = "2023-06-01"
+	}
+	targetReq.Header.Set("anthropic-version", anthropicVersion)
+
+	if beta := r.Header.Get("anthropic-beta"); beta != "" {
+		targetReq.Header.Set("anthropic-beta", beta)
+	}
+
+	targetReq.Header.Set("X-Request-ID", requestID)
+	if traceParent != "" {
+		targetReq.Header.Set("traceparent", traceParent)
+	}
+
+	// クライアントからの x-* カスタムヘッダーを透過
+	for k, v := range r.Header {
+		if strings.HasPrefix(strings.ToLower(k), "x-") {
+			targetReq.Header[k] = v
+		}
+	}
+
+	// 6. 送信実行
+	if reqMsg.Stream {
+		p.forwardMessagesStreaming(w, r, targetReq, tenantCtx, resolvedModel, gatewayStartTime, requestID)
+	} else {
+		p.forwardMessagesNonStreaming(w, r, targetReq, tenantCtx, resolvedModel, gatewayStartTime, requestID)
+	}
+}
+
+func (p *LLMProxy) forwardMessagesStreaming(
+	w http.ResponseWriter,
+	r *http.Request,
+	targetReq *http.Request,
+	tenantCtx *entity.TenantContext,
+	model string,
+	gatewayStartTime time.Time,
+	requestID string,
+) {
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		sendError(w, http.StatusInternalServerError, entity.ErrorTypeInternalError, "Streaming not supported by server", "")
+		return
+	}
+
+	clientCtx := r.Context()
+	streamCtx, cancelStream := context.WithCancel(clientCtx)
+	defer cancelStream()
+
+	targetReq = targetReq.WithContext(streamCtx)
+
+	vendorStartTime := time.Now()
+	resp, err := p.transport.RoundTrip(targetReq)
+	if err != nil {
+		if errors.Is(streamCtx.Err(), context.Canceled) {
+			log.Printf("[INFO] Client canceled messages stream before headers. RequestID: %s", requestID)
+			return
+		}
+		log.Printf("[ERROR] Bedrock connection error (RequestID: %s): %v", requestID, err)
+		sendError(w, http.StatusBadGateway, entity.ErrorTypeVendorError, "Bedrock connection error", "")
+		return
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode >= 400 {
+		p.handleVendorError(w, resp)
+		return
+	}
+
+	stopMonitor := make(chan struct{})
+	defer close(stopMonitor)
+	go func() {
+		select {
+		case <-streamCtx.Done():
+			_ = resp.Body.Close()
+		case <-stopMonitor:
+		}
+	}()
+
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("Connection", "keep-alive")
+	w.Header().Set("X-Accel-Buffering", "no")
+	w.Header().Set("X-Request-ID", requestID)
+	w.WriteHeader(http.StatusOK)
+	flusher.Flush()
+
+	reader := bufio.NewReader(resp.Body)
+	var accumUsage entity.AnthropicUsage
+	var ttftRecorded bool
+	var ttftMs int64
+	var clientDisconnected bool
+
+	for {
+		select {
+		case <-streamCtx.Done():
+			clientDisconnected = true
+			break
+		default:
+		}
+		if clientDisconnected {
+			break
+		}
+
+		line, err := reader.ReadBytes('\n')
+		if len(line) > 0 {
+			if !ttftRecorded {
+				ttftMs = time.Since(vendorStartTime).Milliseconds()
+				ttftRecorded = true
+				p.metrics.RecordTTFT(model, time.Since(vendorStartTime))
+			}
+
+			// Anthropic SSE から usage を抽出
+			_, _ = entity.ExtractAnthropicStreamUsage(line, &accumUsage)
+
+			// クライアントへチャンクを無劣化で即時転送
+			if _, writeErr := w.Write(line); writeErr != nil {
+				log.Printf("[INFO] Client disconnected during messages streaming (RequestID: %s): %v", requestID, writeErr)
+				clientDisconnected = true
+				cancelStream()
+				break
+			}
+			flusher.Flush()
+		}
+
+		if err != nil {
+			if errors.Is(streamCtx.Err(), context.Canceled) {
+				clientDisconnected = true
+			} else if err != io.EOF {
+				log.Printf("[WARN] Bedrock messages streaming read error: %v (RequestID: %s)", err, requestID)
+			}
+			break
+		}
+	}
+
+	totalDuration := time.Since(gatewayStartTime)
+	vendorDuration := time.Since(vendorStartTime)
+	gatewayLatencyMs := (totalDuration - vendorDuration).Milliseconds()
+	if gatewayLatencyMs < 0 {
+		gatewayLatencyMs = 0
+	}
+
+	totalTokens := accumUsage.TotalTokens()
+	promptTokens := int64(accumUsage.InputTokens + accumUsage.CacheReadInputTokens + accumUsage.CacheCreationInputTokens)
+	completionTokens := int64(accumUsage.OutputTokens)
+
+	var cost float64
+	engine := p.pricingEngine
+	if engine == nil {
+		engine = entity.DefaultEngine()
+	}
+	cost, _ = engine.CalculateAnthropicCost(model, &accumUsage)
+
+	if totalTokens > 0 {
+		p.recordUsage(tenantCtx, model, promptTokens, completionTokens, totalTokens, cost)
+	}
+
+	log.Printf("[OBSERVABILITY] Messages Streaming Finished -> RequestID: %s, Total: %dms, Vendor: %dms, Gateway: %dms, TTFT: %dms, Tokens: %d, Cost: $%.6f\n",
+		requestID, totalDuration.Milliseconds(), vendorDuration.Milliseconds(), gatewayLatencyMs, ttftMs, totalTokens, cost)
+
+	status := http.StatusOK
+	if clientDisconnected {
+		status = 499
+	}
+	serviceID := "unknown"
+	if tenantCtx != nil && tenantCtx.ServiceID != "" {
+		serviceID = tenantCtx.ServiceID
+	}
+	p.metrics.RecordRequest(model, true, status, totalDuration, serviceID)
+	p.metrics.RecordTokens(model, promptTokens, completionTokens, totalTokens, cost, serviceID)
+}
+
+func (p *LLMProxy) forwardMessagesNonStreaming(
+	w http.ResponseWriter,
+	r *http.Request,
+	targetReq *http.Request,
+	tenantCtx *entity.TenantContext,
+	model string,
+	gatewayStartTime time.Time,
+	requestID string,
+) {
+	clientCtx := r.Context()
+	reqCtx, cancelReq := context.WithCancel(clientCtx)
+	defer cancelReq()
+
+	targetReq = targetReq.WithContext(reqCtx)
+
+	vendorStartTime := time.Now()
+	resp, err := p.transport.RoundTrip(targetReq)
+	if err != nil {
+		if errors.Is(reqCtx.Err(), context.Canceled) {
+			log.Printf("[INFO] Client canceled messages request before headers. RequestID: %s", requestID)
+			return
+		}
+		log.Printf("[ERROR] Bedrock connection error (RequestID: %s): %v", requestID, err)
+		sendError(w, http.StatusBadGateway, entity.ErrorTypeVendorError, "Bedrock connection error", "")
+		return
+	}
+	defer resp.Body.Close()
+
+	respBody, err := io.ReadAll(resp.Body)
+	if err != nil {
+		sendError(w, http.StatusInternalServerError, entity.ErrorTypeInternalError, "Failed to read Bedrock response", "")
+		return
+	}
+
+	vendorDuration := time.Since(vendorStartTime)
+	totalDuration := time.Since(gatewayStartTime)
+	gatewayLatencyMs := (totalDuration - vendorDuration).Milliseconds()
+	if gatewayLatencyMs < 0 {
+		gatewayLatencyMs = 0
+	}
+
+	if resp.StatusCode >= 400 {
+		p.handleVendorErrorWithBody(w, resp.StatusCode, respBody)
+		return
+	}
+
+	var msgResp entity.MessagesResponse
+	var totalTokens, promptTokens, completionTokens int64
+	var cost float64
+	if err := json.Unmarshal(respBody, &msgResp); err == nil {
+		totalTokens = msgResp.Usage.TotalTokens()
+		promptTokens = int64(msgResp.Usage.InputTokens + msgResp.Usage.CacheReadInputTokens + msgResp.Usage.CacheCreationInputTokens)
+		completionTokens = int64(msgResp.Usage.OutputTokens)
+
+		engine := p.pricingEngine
+		if engine == nil {
+			engine = entity.DefaultEngine()
+		}
+		cost, _ = engine.CalculateAnthropicCost(model, &msgResp.Usage)
+
+		if totalTokens > 0 {
+			p.recordUsage(tenantCtx, model, promptTokens, completionTokens, totalTokens, cost)
+		}
+	} else {
+		log.Printf("[WARN] Failed to parse messages response JSON for usage extraction: %v", err)
+	}
+
+	log.Printf("[OBSERVABILITY] Messages Non-Streaming Finished -> RequestID: %s, Total: %dms, Vendor: %dms, Gateway: %dms, Tokens: %d, Cost: $%.6f\n",
+		requestID, totalDuration.Milliseconds(), vendorDuration.Milliseconds(), gatewayLatencyMs, totalTokens, cost)
+
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("X-Request-ID", requestID)
+	w.WriteHeader(resp.StatusCode)
+	_, _ = w.Write(respBody)
+
+	serviceID := "unknown"
+	if tenantCtx != nil && tenantCtx.ServiceID != "" {
+		serviceID = tenantCtx.ServiceID
+	}
+	p.metrics.RecordRequest(model, false, resp.StatusCode, totalDuration, serviceID)
+	p.metrics.RecordTokens(model, promptTokens, completionTokens, totalTokens, cost, serviceID)
 }

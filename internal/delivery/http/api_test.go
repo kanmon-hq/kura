@@ -43,6 +43,7 @@ func TestSetupHumaAPI_DocsAndOpenAPI(t *testing.T) {
 		"/readyz",
 		"/metrics",
 		"/v1/chat/completions",
+		"/v1/messages",
 		"/v1/realtime",
 		"/v1/usage",
 		"/v1/admin/usage",

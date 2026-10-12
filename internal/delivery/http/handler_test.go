@@ -6,10 +6,12 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	delivery "github.com/kanmon-hq/kura/internal/delivery/http"
 	"github.com/kanmon-hq/kura/internal/domain/entity"
+	"github.com/kanmon-hq/kura/internal/domain/service"
 	"github.com/kanmon-hq/kura/internal/usecase"
 )
 
@@ -237,3 +239,69 @@ func TestGetKeyUsage(t *testing.T) {
 		t.Errorf("unexpected response content: %+v", res)
 	}
 }
+
+type mockChatUseCaseForMessages struct {
+	called     bool
+	receivedID string
+	bodyBytes  []byte
+}
+
+func (m *mockChatUseCaseForMessages) HandleChatCompletion(w http.ResponseWriter, r *http.Request, tenantCtx *entity.TenantContext, req *entity.ChatCompletionRequest) {}
+func (m *mockChatUseCaseForMessages) HandleMessages(w http.ResponseWriter, r *http.Request, tenantCtx *entity.TenantContext, bodyBytes []byte) {
+	m.called = true
+	if tenantCtx != nil {
+		m.receivedID = tenantCtx.ServiceID
+	}
+	m.bodyBytes = bodyBytes
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write([]byte(`{"id":"msg_ok"}`))
+}
+func (m *mockChatUseCaseForMessages) RegisterAdapter(prefix string, adapter service.Adapter) {}
+func (m *mockChatUseCaseForMessages) RegisterProviderAdapter(provider string, adapter service.Adapter) {}
+func (m *mockChatUseCaseForMessages) SetRouter(router *entity.Router) {}
+func (m *mockChatUseCaseForMessages) ResolveAdapter(model string) service.Adapter { return nil }
+
+func TestHandler_Messages(t *testing.T) {
+	mockChat := &mockChatUseCaseForMessages{}
+	h := delivery.NewHandler(mockChat, nil, nil, nil)
+
+	// 1. Method Not Allowed (GET)
+	reqGet := httptest.NewRequest(http.MethodGet, "/v1/messages", nil)
+	recGet := httptest.NewRecorder()
+	h.Messages(recGet, reqGet)
+	if recGet.Code != http.StatusMethodNotAllowed {
+		t.Errorf("expected 405 Method Not Allowed, got %d", recGet.Code)
+	}
+
+	// 2. Unauthorized (missing TenantContext)
+	reqUnauth := httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+	recUnauth := httptest.NewRecorder()
+	h.Messages(recUnauth, reqUnauth)
+	if recUnauth.Code != http.StatusUnauthorized {
+		t.Errorf("expected 401 Unauthorized, got %d", recUnauth.Code)
+	}
+
+	// 3. Success
+	reqAuth := httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader(`{"model":"planner"}`))
+	tenantCtx := &entity.TenantContext{
+		ServiceID: "svc-msg-test",
+		TenantID:  "tenant-msg-test",
+	}
+	reqAuth = reqAuth.WithContext(context.WithValue(reqAuth.Context(), delivery.TenantContextKey, tenantCtx))
+	recAuth := httptest.NewRecorder()
+
+	h.Messages(recAuth, reqAuth)
+	if recAuth.Code != http.StatusOK {
+		t.Errorf("expected 200 OK, got %d", recAuth.Code)
+	}
+	if !mockChat.called {
+		t.Errorf("expected HandleMessages to be called")
+	}
+	if mockChat.receivedID != "svc-msg-test" {
+		t.Errorf("expected serviceID svc-msg-test, got %s", mockChat.receivedID)
+	}
+	if !strings.Contains(string(mockChat.bodyBytes), "planner") {
+		t.Errorf("expected body to contain planner, got %s", string(mockChat.bodyBytes))
+	}
+}
+

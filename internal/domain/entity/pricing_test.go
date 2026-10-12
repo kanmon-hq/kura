@@ -16,6 +16,10 @@ func TestResolveModelAlias(t *testing.T) {
 		{"smart", "claude-3-5-sonnet"},
 		{"code", "claude-3-5-sonnet"},
 		{"flash", "gemini-1.5-flash"},
+		{"planner", "global.anthropic.claude-3-7-sonnet-20250219-v1:0"},
+		{"rules", "global.anthropic.claude-3-5-sonnet-20241022-v2:0"},
+		{"light", "global.anthropic.claude-3-5-haiku-20241022-v1:0"},
+		{"PLANNER", "global.anthropic.claude-3-7-sonnet-20250219-v1:0"},
 		{"gpt-4o", "gpt-4o"},
 		{"custom-fine-tuned-model", "custom-fine-tuned-model"},
 	}
@@ -25,6 +29,25 @@ func TestResolveModelAlias(t *testing.T) {
 		if got != tt.expected {
 			t.Errorf("ResolveModelAlias(%q) = %q, want %q", tt.input, got, tt.expected)
 		}
+	}
+}
+
+func TestCalculateAnthropicCost(t *testing.T) {
+	pe := DefaultEngine()
+	// Claude 3.7 Sonnet: Input: $3.00/1M, Output: $15.00/1M, Cached: $0.30/1M, Creation: $3.75/1M
+	usage := &AnthropicUsage{
+		InputTokens:              100000, // 100k * 3.00 / 1M = $0.30
+		OutputTokens:             20000,  // 20k * 15.00 / 1M = $0.30
+		CacheReadInputTokens:     500000, // 500k * 0.30 / 1M = $0.15
+		CacheCreationInputTokens: 200000, // 200k * 3.75 / 1M = $0.75
+	}
+	// Total expected = 0.30 + 0.30 + 0.15 + 0.75 = $1.50
+	cost, err := pe.CalculateAnthropicCost("global.anthropic.claude-3-7-sonnet-20250219-v1:0", usage)
+	if err != nil {
+		t.Fatalf("unexpected error calculating anthropic cost: %v", err)
+	}
+	if cost != 1.50 {
+		t.Errorf("expected cost $1.50, got $%.4f", cost)
 	}
 }
 

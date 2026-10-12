@@ -63,6 +63,35 @@ type ChatCompletionOutput struct {
 	Body                 entity.ChatCompletionResponse `doc:"チャット完了レスポンスまたは SSE ストリーム"`
 }
 
+// MessagesInput は Anthropic Messages API リクエスト型
+type MessagesInput struct {
+	GatewaySecret    string          `header:"X-Gateway-Secret" doc:"ゲートウェイ共有シークレット (GATEWAY_SHARED_SECRET)" example:"gw_secret_abcdef1234567890abcdef1234567890"`
+	ServiceID        string          `header:"X-Service-ID" doc:"呼び出し元サービス識別子" required:"true" example:"payment-service"`
+	TenantID         string          `header:"X-Tenant-ID" doc:"テナント・組織識別子" required:"true" example:"tenant-corp-a"`
+	KeyID            string          `header:"X-Key-ID" doc:"Tollgate API キー UUID" example:"550e8400-e29b-41d4-a716-446655440000"`
+	KeyPrefix        string          `header:"X-Key-Prefix" doc:"Tollgate API キー プレフィックス" example:"tlge-live-8f9c"`
+	UserID           string          `header:"X-User-ID" doc:"エンドユーザー識別子" example:"user-12345"`
+	AnthropicVersion string          `header:"anthropic-version" doc:"Anthropic API バージョン (デフォルト 2023-06-01)" example:"2023-06-01"`
+	AnthropicBeta    string          `header:"anthropic-beta" doc:"Anthropic Beta 機能ヘッダー (Prompt Caching 等)" example:"prompt-caching-2024-07-31"`
+	Environment      string          `header:"X-Environment" doc:"実行環境識別子 (例: production, staging, dev)" example:"staging"`
+	Feature          string          `header:"X-Feature" doc:"機能・ユースケース識別子 (例: rag-search, summarize)" example:"rag-search"`
+	Tags             string          `header:"X-Tags" doc:"カンマ区切りタグ (例: 'env=stg,team=alpha')" example:"team=alpha,experiment=1"`
+	RequestID        string          `header:"X-Request-ID" doc:"分散トレース・リクエスト追跡用一意識別子 (UUID)"`
+	Traceparent      string          `header:"traceparent" doc:"W3C 分散トレースコンテキストヘッダー"`
+	RawBody          json.RawMessage `doc:"Anthropic Messages API リクエストペイロード (JSON)"`
+}
+
+// MessagesOutput は Anthropic Messages API レスポンス型
+type MessagesOutput struct {
+	BillingType          string `header:"X-Billing-Type" doc:"テナントの課金プラン種別 (pay_as_you_go または capped)"`
+	QuotaLimitTokens     string `header:"X-Quota-Limit-Tokens" doc:"当月のトークン上限設定値 (または 'unlimited')"`
+	QuotaRemainingTokens string `header:"X-Quota-Remaining-Tokens" doc:"当月の残り利用可能トークン数 (または 'unlimited')"`
+	MonthlyUsageTokens   int64  `header:"X-Monthly-Usage-Tokens" doc:"当月の累計消費トークン数"`
+	MonthlyUsageCost     string `header:"X-Monthly-Usage-Cost" doc:"当月の累計概算利用コスト (USD)"`
+	RequestID            string `header:"X-Request-ID" doc:"リクエスト追跡識別子 (UUID)"`
+	Body                 any    `doc:"Anthropic Messages レスポンスまたは SSE ストリーム"`
+}
+
 // RealtimeInput は Realtime WebSocket 接続型
 type RealtimeInput struct {
 	GatewaySecret string `header:"X-Gateway-Secret" doc:"ゲートウェイ共有シークレット (GATEWAY_SHARED_SECRET)" example:"gw_secret_abcdef1234567890abcdef1234567890"`
@@ -352,6 +381,30 @@ func SetupHumaAPI(
 				}
 				chain := handler.ChatCompletions
 				authMiddleware.Wrap(chain)(rw, req)
+			}
+		}
+		return nil, nil
+	})
+
+	// 2-2. POST /v1/messages (Anthropic Messages API compatible passthrough to Bedrock)
+	huma.Register(api, huma.Operation{
+		OperationID: "create-message",
+		Method:      http.MethodPost,
+		Path:        "/v1/messages",
+		Summary:     "Anthropic Messages API パススルー",
+		Description: "Anthropic Messages API 互換エンドポイント。Amazon Bedrock (Global 推論プロファイル / 東京入口) への劣化なしストリーミング・ツール呼び出し・構造化出力パススルー、キャッシュを含むトークン・コスト集計、予算ガードを実行。",
+		Tags:        []string{"サービス向け API"},
+		Security: []map[string][]string{
+			{"GatewayAuth": {}, "TenantAuth": {}},
+		},
+	}, func(ctx context.Context, input *MessagesInput) (*MessagesOutput, error) {
+		if authMiddleware != nil && handler != nil {
+			if hCtx, ok := ctx.Value(humaCtxKey).(huma.Context); ok {
+				req, rw := humago.Unwrap(hCtx)
+				if len(input.RawBody) > 0 {
+					req.Body = io.NopCloser(bytes.NewReader(input.RawBody))
+				}
+				authMiddleware.Wrap(handler.Messages)(rw, req)
 			}
 		}
 		return nil, nil

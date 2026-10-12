@@ -158,6 +158,7 @@ func main() {
 
 	// プロキシ & WebSocket
 	llmProxy := proxy.NewLLMProxy(usageLogger, costStore, usageStore, pricingEngine, promMetrics)
+	llmProxy.SetBedrockConfig(cfg.BedrockRegion, cfg.BedrockEndpoint, cfg.BedrockAPIKey)
 	realtimeProxy := websocket.NewRealtimeProxy(cfg)
 
 	// 4. ユースケース層の初期化

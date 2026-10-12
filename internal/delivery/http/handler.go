@@ -176,6 +176,44 @@ func (h *Handler) ChatCompletions(w http.ResponseWriter, r *http.Request) {
 	h.chatUseCase.HandleChatCompletion(w, r, tenantCtx, &req)
 }
 
+// Messages は Anthropic Messages API 互換のパススルーエンドポイント (POST /v1/messages)
+func (h *Handler) Messages(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		WriteError(w, entity.NewStandardError(
+			http.StatusMethodNotAllowed,
+			entity.ErrorTypeInvalidRequest,
+			"Method not allowed",
+			"",
+		))
+		return
+	}
+
+	tenantCtx := GetTenantContextFromContext(r.Context())
+	if tenantCtx == nil {
+		WriteError(w, entity.NewStandardError(
+			http.StatusUnauthorized,
+			entity.ErrorTypeUnauthorized,
+			"Unauthorized",
+			"",
+		))
+		return
+	}
+
+	bodyBytes, err := io.ReadAll(r.Body)
+	if err != nil {
+		WriteError(w, entity.NewStandardError(
+			http.StatusBadRequest,
+			entity.ErrorTypeInvalidRequest,
+			"Failed to read request body",
+			"",
+		))
+		return
+	}
+	defer r.Body.Close()
+
+	h.chatUseCase.HandleMessages(w, r, tenantCtx, bodyBytes)
+}
+
 // Realtime は WebSocket パススルーエンドポイント (GET /v1/realtime)
 func (h *Handler) Realtime(w http.ResponseWriter, r *http.Request) {
 	tenantCtx := GetTenantContextFromContext(r.Context())

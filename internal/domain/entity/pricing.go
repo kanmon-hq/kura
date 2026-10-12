@@ -80,6 +80,15 @@ func NewPricingEngine() *PricingEngine {
 	pe.models["gemini-1.5-pro"] = ModelPricingItem{InputCost: 1.25, OutputCost: 5.00, CachedInputCost: 0.3125, ReasoningCost: 5.00}
 	pe.models["amazon.titan-text-express-v1"] = ModelPricingItem{InputCost: 0.20, OutputCost: 0.60}
 	pe.models["anthropic.claude-3-5-sonnet-20240620-v1:0"] = ModelPricingItem{InputCost: 3.00, OutputCost: 15.00, CachedInputCost: 0.30, ReasoningCost: 15.00}
+	pe.models["global.anthropic.claude-3-7-sonnet-20250219-v1:0"] = ModelPricingItem{InputCost: 3.00, OutputCost: 15.00, CachedInputCost: 0.30, ReasoningCost: 15.00}
+	pe.models["anthropic.claude-3-7-sonnet-20250219-v1:0"] = ModelPricingItem{InputCost: 3.00, OutputCost: 15.00, CachedInputCost: 0.30, ReasoningCost: 15.00}
+	pe.models["claude-3-7-sonnet-20250219"] = ModelPricingItem{InputCost: 3.00, OutputCost: 15.00, CachedInputCost: 0.30, ReasoningCost: 15.00}
+	pe.models["global.anthropic.claude-3-5-sonnet-20241022-v2:0"] = ModelPricingItem{InputCost: 3.00, OutputCost: 15.00, CachedInputCost: 0.30, ReasoningCost: 15.00}
+	pe.models["anthropic.claude-3-5-sonnet-20241022-v2:0"] = ModelPricingItem{InputCost: 3.00, OutputCost: 15.00, CachedInputCost: 0.30, ReasoningCost: 15.00}
+	pe.models["claude-3-5-sonnet-20241022"] = ModelPricingItem{InputCost: 3.00, OutputCost: 15.00, CachedInputCost: 0.30, ReasoningCost: 15.00}
+	pe.models["global.anthropic.claude-3-5-haiku-20241022-v1:0"] = ModelPricingItem{InputCost: 0.80, OutputCost: 4.00, CachedInputCost: 0.08, ReasoningCost: 4.00}
+	pe.models["anthropic.claude-3-5-haiku-20241022-v1:0"] = ModelPricingItem{InputCost: 0.80, OutputCost: 4.00, CachedInputCost: 0.08, ReasoningCost: 4.00}
+	pe.models["claude-3-5-haiku-20241022"] = ModelPricingItem{InputCost: 0.80, OutputCost: 4.00, CachedInputCost: 0.08, ReasoningCost: 4.00}
 
 	// 既定エイリアス
 	pe.aliases["fast"] = "gpt-5.4-mini"
@@ -87,6 +96,9 @@ func NewPricingEngine() *PricingEngine {
 	pe.aliases["smart"] = "claude-3-5-sonnet"
 	pe.aliases["code"] = "claude-3-5-sonnet"
 	pe.aliases["flash"] = "gemini-1.5-flash"
+	pe.aliases["planner"] = "global.anthropic.claude-3-7-sonnet-20250219-v1:0"
+	pe.aliases["rules"] = "global.anthropic.claude-3-5-sonnet-20241022-v2:0"
+	pe.aliases["light"] = "global.anthropic.claude-3-5-haiku-20241022-v1:0"
 
 	return pe
 }
@@ -248,3 +260,35 @@ func CalculateCost(model string, promptTokens, completionTokens int64) float64 {
 	cost, _ := DefaultEngine().CalculateCost(model, promptTokens, completionTokens, 0, 0)
 	return cost
 }
+
+// CalculateAnthropicCost は Anthropic Messages API の Usage 情報 (Prompt Caching 含む) から概算コストを算出する
+func (pe *PricingEngine) CalculateAnthropicCost(model string, usage *AnthropicUsage) (float64, error) {
+	if usage == nil {
+		return 0, nil
+	}
+
+	item, found := pe.GetPricing(model)
+	if !found {
+		if pe.unknownModelPolicy == "reject" {
+			return 0, fmt.Errorf("model '%s' is not defined in pricing table and unknown model policy is set to reject", model)
+		}
+		log.Printf("[WARN] [PRICING] Model '%s' is not defined in pricing table. Using fallback pricing (Input: $%.2f/1M, Output: $%.2f/1M)",
+			model, FallbackPricingItem.InputCost, FallbackPricingItem.OutputCost)
+	}
+
+	inCost := item.InputCost
+	outCost := item.OutputCost
+	cachedCost := item.CachedInputCost
+	if cachedCost == 0 {
+		cachedCost = inCost * 0.10
+	}
+	cacheCreationCost := inCost * 1.25
+
+	totalUSD := (float64(usage.InputTokens)*inCost +
+		float64(usage.CacheReadInputTokens)*cachedCost +
+		float64(usage.CacheCreationInputTokens)*cacheCreationCost +
+		float64(usage.OutputTokens)*outCost) / 1000000.0
+
+	return math.Round(totalUSD*1e6) / 1e6, nil
+}
+
