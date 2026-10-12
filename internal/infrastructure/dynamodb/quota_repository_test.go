@@ -2,6 +2,7 @@ package dynamodb
 
 import (
 	"context"
+	"sync"
 	"testing"
 	"github.com/kanmon-hq/kura/internal/domain/entity"
 )
@@ -393,3 +394,64 @@ func TestDynamoDBQuotaRepository_AllMethods(t *testing.T) {
 		t.Errorf("expected service config to be deleted, got %v", delSvcCfg)
 	}
 }
+
+func TestMemoryQuotaRepository_ConcurrencyIntegrity(t *testing.T) {
+	ctx := context.Background()
+	repo := newMemoryQuotaRepository(1000000)
+
+	serviceID := "svc-concurrency"
+	tenantID := "tenant-concurrency"
+	month := "2026-10"
+	model := "anthropic.claude-3-haiku-20240307-v1:0"
+
+	const workers = 50
+	const iterationsPerWorker = 20
+	// 50 * 20 = 1000 回
+	// 各回: prompt=10, completion=20 -> total=30 tokens, cost=0.005
+
+	var wg sync.WaitGroup
+	wg.Add(workers)
+
+	for i := 0; i < workers; i++ {
+		go func() {
+			defer wg.Done()
+			for j := 0; j < iterationsPerWorker; j++ {
+				err := repo.IncrementTenantUsage(ctx, serviceID, tenantID, month, model, 10, 20, 0.005)
+				if err != nil {
+					t.Errorf("IncrementTenantUsage error: %v", err)
+				}
+			}
+		}()
+	}
+
+	wg.Wait()
+
+	usage, err := repo.GetTenantUsage(ctx, serviceID, tenantID, month)
+	if err != nil {
+		t.Fatalf("unexpected error getting usage: %v", err)
+	}
+
+	expectedTokens := int64(workers * iterationsPerWorker * 30) // 30,000
+	expectedCost := float64(workers*iterationsPerWorker) * 0.005 // 5.0
+
+	if usage.TotalTokens != expectedTokens {
+		t.Errorf("expected TotalTokens = %d, got %d", expectedTokens, usage.TotalTokens)
+	}
+
+	// 浮動小数点数誤差を許容
+	diff := usage.TotalCost - expectedCost
+	if diff < -0.0001 || diff > 0.0001 {
+		t.Errorf("expected TotalCost = %f, got %f", expectedCost, usage.TotalCost)
+	}
+
+	// モデル別内訳も検証
+	cleanModel := "anthropic_claude-3-haiku-20240307-v1:0"
+	modelUsage, ok := usage.Models[cleanModel]
+	if !ok {
+		t.Fatalf("expected model %s in usage models", cleanModel)
+	}
+	if modelUsage.TotalTokens != expectedTokens {
+		t.Errorf("expected model TotalTokens = %d, got %d", expectedTokens, modelUsage.TotalTokens)
+	}
+}
+

@@ -127,56 +127,98 @@ func (r *dynamodbQuotaRepository) IncrementTenantUsage(
 	sk := entity.BuildSK(month)
 	totalTokens := promptTokens + completionTokens
 	ttl := time.Now().AddDate(0, 0, 90).Unix()
-
-	// 既存レコードを取得
-	currentUsage, err := r.GetTenantUsage(ctx, serviceID, tenantID, month)
-	if err != nil || currentUsage == nil {
-		currentUsage = &entity.TenantMonthlyUsage{
-			PK:        pk,
-			SK:        sk,
-			ServiceID: serviceID,
-			TenantID:  tenantID,
-			Month:     month,
-			Models:    make(map[string]*entity.ModelUsage),
-		}
-	}
-
-	currentUsage.TotalTokens += totalTokens
-	currentUsage.TotalCost += cost
-	currentUsage.UpdatedAt = time.Now().UTC()
-	currentUsage.TTL = ttl
-
-	if currentUsage.Models == nil {
-		currentUsage.Models = make(map[string]*entity.ModelUsage)
-	}
+	now := time.Now().UTC().Format(time.RFC3339)
 	cleanModel := strings.ReplaceAll(model, ".", "_")
-	mUsage, ok := currentUsage.Models[cleanModel]
-	if !ok {
-		mUsage = &entity.ModelUsage{}
-		currentUsage.Models[cleanModel] = mUsage
-	}
-	mUsage.PromptTokens += promptTokens
-	mUsage.CompletionTokens += completionTokens
-	mUsage.TotalTokens += totalTokens
-	mUsage.Cost += cost
 
-	item, err := attributevalue.MarshalMap(currentUsage)
-	if err != nil {
-		return err
-	}
-
-	_, err = r.client.PutItem(ctx, &dynamodb.PutItemInput{
+	// 1. トップレベルのトークン数・コストのアトミック加算 (UpdateItem)
+	updateInput := &dynamodb.UpdateItemInput{
 		TableName: aws.String(r.tableName),
-		Item:      item,
-	})
+		Key: map[string]types.AttributeValue{
+			"pk": &types.AttributeValueMemberS{Value: pk},
+			"sk": &types.AttributeValueMemberS{Value: sk},
+		},
+		UpdateExpression: aws.String("SET updated_at = :now, #ttl = :ttl, service_id = if_not_exists(service_id, :serviceID), tenant_id = if_not_exists(tenant_id, :tenantID), #month = if_not_exists(#month, :month), models = if_not_exists(models, :emptyMap) ADD total_tokens :tokens, total_cost :cost"),
+		ExpressionAttributeNames: map[string]string{
+			"#ttl":   "ttl",
+			"#month": "month",
+		},
+		ExpressionAttributeValues: map[string]types.AttributeValue{
+			":now":       &types.AttributeValueMemberS{Value: now},
+			":ttl":       &types.AttributeValueMemberN{Value: strconv.FormatInt(ttl, 10)},
+			":serviceID": &types.AttributeValueMemberS{Value: serviceID},
+			":tenantID":  &types.AttributeValueMemberS{Value: tenantID},
+			":month":     &types.AttributeValueMemberS{Value: month},
+			":tokens":    &types.AttributeValueMemberN{Value: strconv.FormatInt(totalTokens, 10)},
+			":cost":      &types.AttributeValueMemberN{Value: strconv.FormatFloat(cost, 'f', -1, 64)},
+			":emptyMap":  &types.AttributeValueMemberM{Value: make(map[string]types.AttributeValue)},
+		},
+	}
+
+	_, err := r.client.UpdateItem(ctx, updateInput)
 	if err != nil {
-		log.Printf("[WARN] DynamoDB PutItem failed, writing to fallback: %v", err)
+		log.Printf("[WARN] DynamoDB UpdateItem atomic counter error, fallback to memory: %v", err)
 		return r.fallback.IncrementTenantUsage(ctx, serviceID, tenantID, month, model, promptTokens, completionTokens, cost)
+	}
+
+	// 2. モデル別内訳の安全なアトミック加算
+	if cleanModel != "" && cleanModel != "total" {
+		r.updateModelUsage(ctx, pk, sk, cleanModel, promptTokens, completionTokens, totalTokens, cost)
 	}
 
 	// フォールバックインメモリにも同期反映
 	_ = r.fallback.IncrementTenantUsage(ctx, serviceID, tenantID, month, model, promptTokens, completionTokens, cost)
 	return nil
+}
+
+func (r *dynamodbQuotaRepository) updateModelUsage(
+	ctx context.Context,
+	pk, sk, cleanModel string,
+	promptTokens, completionTokens, totalTokens int64,
+	cost float64,
+) {
+	// モデル個別オブジェクトが未初期化の場合はゼロ値で初期化
+	initInput := &dynamodb.UpdateItemInput{
+		TableName: aws.String(r.tableName),
+		Key: map[string]types.AttributeValue{
+			"pk": &types.AttributeValueMemberS{Value: pk},
+			"sk": &types.AttributeValueMemberS{Value: sk},
+		},
+		UpdateExpression: aws.String("SET models.#model = if_not_exists(models.#model, :emptyModel)"),
+		ExpressionAttributeNames: map[string]string{
+			"#model": cleanModel,
+		},
+		ExpressionAttributeValues: map[string]types.AttributeValue{
+			":emptyModel": &types.AttributeValueMemberM{
+				Value: map[string]types.AttributeValue{
+					"prompt_tokens":     &types.AttributeValueMemberN{Value: "0"},
+					"completion_tokens": &types.AttributeValueMemberN{Value: "0"},
+					"total_tokens":      &types.AttributeValueMemberN{Value: "0"},
+					"cost":              &types.AttributeValueMemberN{Value: "0"},
+				},
+			},
+		},
+	}
+	_, _ = r.client.UpdateItem(ctx, initInput)
+
+	// モデル別数値をアトミック加算
+	addInput := &dynamodb.UpdateItemInput{
+		TableName: aws.String(r.tableName),
+		Key: map[string]types.AttributeValue{
+			"pk": &types.AttributeValueMemberS{Value: pk},
+			"sk": &types.AttributeValueMemberS{Value: sk},
+		},
+		UpdateExpression: aws.String("SET models.#model.prompt_tokens = models.#model.prompt_tokens + :pTokens, models.#model.completion_tokens = models.#model.completion_tokens + :cTokens, models.#model.total_tokens = models.#model.total_tokens + :tTokens, models.#model.cost = models.#model.cost + :cost"),
+		ExpressionAttributeNames: map[string]string{
+			"#model": cleanModel,
+		},
+		ExpressionAttributeValues: map[string]types.AttributeValue{
+			":pTokens": &types.AttributeValueMemberN{Value: strconv.FormatInt(promptTokens, 10)},
+			":cTokens": &types.AttributeValueMemberN{Value: strconv.FormatInt(completionTokens, 10)},
+			":tTokens": &types.AttributeValueMemberN{Value: strconv.FormatInt(totalTokens, 10)},
+			":cost":    &types.AttributeValueMemberN{Value: strconv.FormatFloat(cost, 'f', -1, 64)},
+		},
+	}
+	_, _ = r.client.UpdateItem(ctx, addInput)
 }
 
 func (r *dynamodbQuotaRepository) GetServiceConfigs(ctx context.Context, serviceIDs []string) (map[string]*entity.ServiceConfig, error) {
@@ -1052,28 +1094,30 @@ func (r *dynamodbQuotaRepository) IncrementCost(ctx context.Context, serviceID, 
 }
 
 func (r *dynamodbQuotaRepository) ResetCost(ctx context.Context, serviceID, tenantID, month string, cost float64, tokens int64) error {
-	usage, err := r.GetTenantUsage(ctx, serviceID, tenantID, month)
-	if err != nil || usage == nil {
-		usage = &entity.TenantMonthlyUsage{
-			PK:        entity.BuildPK(serviceID, tenantID),
-			SK:        entity.BuildSK(month),
-			ServiceID: serviceID,
-			TenantID:  tenantID,
-			Month:     month,
-			Models:    make(map[string]*entity.ModelUsage),
-		}
-	}
-	usage.TotalCost = cost
-	usage.TotalTokens = tokens
-	usage.UpdatedAt = time.Now().UTC()
-	item, err := attributevalue.MarshalMap(usage)
-	if err != nil {
-		return err
-	}
-	_, err = r.client.PutItem(ctx, &dynamodb.PutItemInput{
+	pk := entity.BuildPK(serviceID, tenantID)
+	sk := entity.BuildSK(month)
+	now := time.Now().UTC().Format(time.RFC3339)
+
+	updateInput := &dynamodb.UpdateItemInput{
 		TableName: aws.String(r.tableName),
-		Item:      item,
-	})
+		Key: map[string]types.AttributeValue{
+			"pk": &types.AttributeValueMemberS{Value: pk},
+			"sk": &types.AttributeValueMemberS{Value: sk},
+		},
+		UpdateExpression: aws.String("SET total_cost = :cost, total_tokens = :tokens, updated_at = :now, service_id = if_not_exists(service_id, :serviceID), tenant_id = if_not_exists(tenant_id, :tenantID), #month = if_not_exists(#month, :month)"),
+		ExpressionAttributeNames: map[string]string{
+			"#month": "month",
+		},
+		ExpressionAttributeValues: map[string]types.AttributeValue{
+			":cost":      &types.AttributeValueMemberN{Value: strconv.FormatFloat(cost, 'f', -1, 64)},
+			":tokens":    &types.AttributeValueMemberN{Value: strconv.FormatInt(tokens, 10)},
+			":now":       &types.AttributeValueMemberS{Value: now},
+			":serviceID": &types.AttributeValueMemberS{Value: serviceID},
+			":tenantID":  &types.AttributeValueMemberS{Value: tenantID},
+			":month":     &types.AttributeValueMemberS{Value: month},
+		},
+	}
+	_, err := r.client.UpdateItem(ctx, updateInput)
 	_ = r.fallback.ResetCost(ctx, serviceID, tenantID, month, cost, tokens)
 	return err
 }
