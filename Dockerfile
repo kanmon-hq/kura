@@ -29,7 +29,10 @@ RUN apk add --no-cache ca-certificates tzdata
 RUN addgroup -S appgroup && adduser -S appuser -G appgroup
 
 WORKDIR /app
+RUN mkdir -p /data && chown -R appuser:appgroup /data /app
+
 COPY --from=builder /app/bin/server /app/server
+COPY --from=builder /app/pricing.json /app/pricing.json
 
 USER appuser
 
