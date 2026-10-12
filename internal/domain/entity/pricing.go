@@ -89,6 +89,11 @@ func NewPricingEngine() *PricingEngine {
 	pe.models["global.anthropic.claude-3-5-haiku-20241022-v1:0"] = ModelPricingItem{InputCost: 0.80, OutputCost: 4.00, CachedInputCost: 0.08, ReasoningCost: 4.00}
 	pe.models["anthropic.claude-3-5-haiku-20241022-v1:0"] = ModelPricingItem{InputCost: 0.80, OutputCost: 4.00, CachedInputCost: 0.08, ReasoningCost: 4.00}
 	pe.models["claude-3-5-haiku-20241022"] = ModelPricingItem{InputCost: 0.80, OutputCost: 4.00, CachedInputCost: 0.08, ReasoningCost: 4.00}
+	pe.models["text-embedding-3-small"] = ModelPricingItem{InputCost: 0.02, OutputCost: 0.00}
+	pe.models["text-embedding-3-large"] = ModelPricingItem{InputCost: 0.13, OutputCost: 0.00}
+	pe.models["text-embedding-ada-002"] = ModelPricingItem{InputCost: 0.10, OutputCost: 0.00}
+	pe.models["amazon.titan-embed-text-v1"] = ModelPricingItem{InputCost: 0.10, OutputCost: 0.00}
+	pe.models["amazon.titan-embed-text-v2:0"] = ModelPricingItem{InputCost: 0.02, OutputCost: 0.00}
 
 	// 既定エイリアス
 	pe.aliases["fast"] = "gpt-5.4-mini"

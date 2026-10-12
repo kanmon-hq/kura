@@ -256,6 +256,15 @@ func (m *mockChatUseCaseForMessages) HandleMessages(w http.ResponseWriter, r *ht
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write([]byte(`{"id":"msg_ok"}`))
 }
+func (m *mockChatUseCaseForMessages) HandleEmbeddings(w http.ResponseWriter, r *http.Request, tenantCtx *entity.TenantContext, bodyBytes []byte) {
+	m.called = true
+	if tenantCtx != nil {
+		m.receivedID = tenantCtx.ServiceID
+	}
+	m.bodyBytes = bodyBytes
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write([]byte(`{"object":"list"}`))
+}
 func (m *mockChatUseCaseForMessages) RegisterAdapter(prefix string, adapter service.Adapter) {}
 func (m *mockChatUseCaseForMessages) RegisterProviderAdapter(provider string, adapter service.Adapter) {}
 func (m *mockChatUseCaseForMessages) SetRouter(router *entity.Router) {}
@@ -304,4 +313,49 @@ func TestHandler_Messages(t *testing.T) {
 		t.Errorf("expected body to contain planner, got %s", string(mockChat.bodyBytes))
 	}
 }
+
+func TestHandler_Embeddings(t *testing.T) {
+	mockChat := &mockChatUseCaseForMessages{}
+	h := delivery.NewHandler(mockChat, nil, nil, nil)
+
+	// 1. Method Not Allowed (GET)
+	reqGet := httptest.NewRequest(http.MethodGet, "/v1/embeddings", nil)
+	recGet := httptest.NewRecorder()
+	h.Embeddings(recGet, reqGet)
+	if recGet.Code != http.StatusMethodNotAllowed {
+		t.Errorf("expected 405 Method Not Allowed, got %d", recGet.Code)
+	}
+
+	// 2. Unauthorized (missing TenantContext)
+	reqUnauth := httptest.NewRequest(http.MethodPost, "/v1/embeddings", nil)
+	recUnauth := httptest.NewRecorder()
+	h.Embeddings(recUnauth, reqUnauth)
+	if recUnauth.Code != http.StatusUnauthorized {
+		t.Errorf("expected 401 Unauthorized, got %d", recUnauth.Code)
+	}
+
+	// 3. Success
+	reqAuth := httptest.NewRequest(http.MethodPost, "/v1/embeddings", strings.NewReader(`{"model":"text-embedding-3-small","input":"hello"}`))
+	tenantCtx := &entity.TenantContext{
+		ServiceID: "svc-emb-test",
+		TenantID:  "tenant-emb-test",
+	}
+	reqAuth = reqAuth.WithContext(context.WithValue(reqAuth.Context(), delivery.TenantContextKey, tenantCtx))
+	recAuth := httptest.NewRecorder()
+
+	h.Embeddings(recAuth, reqAuth)
+	if recAuth.Code != http.StatusOK {
+		t.Errorf("expected 200 OK, got %d", recAuth.Code)
+	}
+	if !mockChat.called {
+		t.Errorf("expected HandleEmbeddings to be called")
+	}
+	if mockChat.receivedID != "svc-emb-test" {
+		t.Errorf("expected serviceID svc-emb-test, got %s", mockChat.receivedID)
+	}
+	if !strings.Contains(string(mockChat.bodyBytes), "text-embedding-3-small") {
+		t.Errorf("expected body to contain model, got %s", string(mockChat.bodyBytes))
+	}
+}
+
 

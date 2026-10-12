@@ -92,6 +92,34 @@ type MessagesOutput struct {
 	Body                 any    `doc:"Anthropic Messages レスポンスまたは SSE ストリーム"`
 }
 
+// EmbeddingsInput は埋め込み生成リクエスト型
+type EmbeddingsInput struct {
+	GatewaySecret string          `header:"X-Gateway-Secret" doc:"ゲートウェイ共有シークレット (GATEWAY_SHARED_SECRET)" example:"gw_secret_abcdef1234567890abcdef1234567890"`
+	ServiceID     string          `header:"X-Service-ID" doc:"呼び出し元サービス識別子" required:"true" example:"payment-service"`
+	TenantID      string          `header:"X-Tenant-ID" doc:"テナント・組織識別子" required:"true" example:"tenant-corp-a"`
+	KeyID         string          `header:"X-Key-ID" doc:"Tollgate API キー UUID" example:"550e8400-e29b-41d4-a716-446655440000"`
+	KeyPrefix     string          `header:"X-Key-Prefix" doc:"Tollgate API キー プレフィックス" example:"tlge-live-8f9c"`
+	UserID        string          `header:"X-User-ID" doc:"エンドユーザー識別子" example:"user-12345"`
+	DataResidency string          `header:"X-Data-Residency" doc:"日本国内リージョンルーティング ('japan' 指定時は東日本リージョン限定)" enum:"japan"`
+	Environment   string          `header:"X-Environment" doc:"実行環境識別子 (例: production, staging, dev)" example:"staging"`
+	Feature       string          `header:"X-Feature" doc:"機能・ユースケース識別子 (例: rag-search, summarize)" example:"rag-search"`
+	Tags          string          `header:"X-Tags" doc:"カンマ区切りタグ (例: 'env=stg,team=alpha')" example:"team=alpha,experiment=1"`
+	RequestID     string          `header:"X-Request-ID" doc:"分散トレース・リクエスト追跡用一意識別子 (UUID)"`
+	Traceparent   string          `header:"traceparent" doc:"W3C 分散トレースコンテキストヘッダー"`
+	RawBody       json.RawMessage `doc:"OpenAI 互換 Embeddings リクエストペイロード (JSON)"`
+}
+
+// EmbeddingsOutput は埋め込み生成レスポンス型
+type EmbeddingsOutput struct {
+	BillingType          string                  `header:"X-Billing-Type" doc:"テナントの課金プラン種別 (pay_as_you_go または capped)"`
+	QuotaLimitTokens     string                  `header:"X-Quota-Limit-Tokens" doc:"当月のトークン上限設定値 (または 'unlimited')"`
+	QuotaRemainingTokens string                  `header:"X-Quota-Remaining-Tokens" doc:"当月の残り利用可能トークン数 (または 'unlimited')"`
+	MonthlyUsageTokens   int64                   `header:"X-Monthly-Usage-Tokens" doc:"当月の累計消費トークン数"`
+	MonthlyUsageCost     string                  `header:"X-Monthly-Usage-Cost" doc:"当月の累計概算利用コスト (USD)"`
+	RequestID            string                  `header:"X-Request-ID" doc:"リクエスト追跡識別子 (UUID)"`
+	Body                 entity.EmbeddingResponse `doc:"埋め込みベクトルレスポンス"`
+}
+
 // RealtimeInput は Realtime WebSocket 接続型
 type RealtimeInput struct {
 	GatewaySecret string `header:"X-Gateway-Secret" doc:"ゲートウェイ共有シークレット (GATEWAY_SHARED_SECRET)" example:"gw_secret_abcdef1234567890abcdef1234567890"`
@@ -405,6 +433,30 @@ func SetupHumaAPI(
 					req.Body = io.NopCloser(bytes.NewReader(input.RawBody))
 				}
 				authMiddleware.Wrap(handler.Messages)(rw, req)
+			}
+		}
+		return nil, nil
+	})
+
+	// 2-3. POST /v1/embeddings (OpenAI compatible embeddings with budget guard and residency)
+	huma.Register(api, huma.Operation{
+		OperationID: "create-embedding",
+		Method:      http.MethodPost,
+		Path:        "/v1/embeddings",
+		Summary:     "埋め込み (Embeddings) リクエストの作成",
+		Description: "OpenAI 互換のベクトル埋め込みエンドポイント。チャット補完と共通の予算ガード（当月クォータ超過時の 429 遮断）、ログ制御（テキスト・ベクトルの非出力）、データレジデンシー（東日本リージョン限定等）、トークン・コスト集計を実行。",
+		Tags:        []string{"サービス向け API"},
+		Security: []map[string][]string{
+			{"GatewayAuth": {}, "TenantAuth": {}},
+		},
+	}, func(ctx context.Context, input *EmbeddingsInput) (*EmbeddingsOutput, error) {
+		if authMiddleware != nil && handler != nil {
+			if hCtx, ok := ctx.Value(humaCtxKey).(huma.Context); ok {
+				req, rw := humago.Unwrap(hCtx)
+				if len(input.RawBody) > 0 {
+					req.Body = io.NopCloser(bytes.NewReader(input.RawBody))
+				}
+				authMiddleware.Wrap(handler.Embeddings)(rw, req)
 			}
 		}
 		return nil, nil

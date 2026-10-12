@@ -23,15 +23,20 @@ import (
 
 // LLMProxy は HTTP / SSE ストリーミングリバースプロキシ
 type LLMProxy struct {
-	transport       *http.Transport
-	usageLogger     service.UsageLogger
-	costStore       repository.CostStore
-	usageStore      repository.UsageStore
-	pricingEngine   *entity.PricingEngine
-	metrics         *metrics.Metrics
-	bedrockRegion   string
-	bedrockEndpoint string
-	bedrockAPIKey   string
+	transport          *http.Transport
+	usageLogger        service.UsageLogger
+	costStore          repository.CostStore
+	usageStore         repository.UsageStore
+	pricingEngine      *entity.PricingEngine
+	metrics            *metrics.Metrics
+	bedrockRegion      string
+	bedrockEndpoint    string
+	bedrockAPIKey      string
+	azureEndpoint      string
+	azureAPIKey        string
+	azureAPIVersion    string
+	azureEndpointJapan string
+	router             *entity.Router
 }
 
 // NewLLMProxy は LLMProxy インスタンスを生成する
@@ -69,6 +74,19 @@ func (p *LLMProxy) SetBedrockConfig(region, endpoint, apiKey string) {
 	p.bedrockRegion = region
 	p.bedrockEndpoint = endpoint
 	p.bedrockAPIKey = apiKey
+}
+
+// SetAzureConfig は Azure OpenAI 接続設定をセットする
+func (p *LLMProxy) SetAzureConfig(endpoint, apiKey, apiVersion, endpointJapan string) {
+	p.azureEndpoint = endpoint
+	p.azureAPIKey = apiKey
+	p.azureAPIVersion = apiVersion
+	p.azureEndpointJapan = endpointJapan
+}
+
+// SetRouter はスマートルーティング用ルーターをセットする
+func (p *LLMProxy) SetRouter(router *entity.Router) {
+	p.router = router
 }
 
 // CandidateAdapterResolver はプロバイダー名から対応する Adapter を解決する関数型
@@ -947,4 +965,291 @@ func (p *LLMProxy) forwardMessagesNonStreaming(
 	}
 	p.metrics.RecordRequest(model, false, resp.StatusCode, totalDuration, serviceID)
 	p.metrics.RecordTokens(model, promptTokens, completionTokens, totalTokens, cost, serviceID)
+}
+
+// ServeEmbeddingsForward は Embeddings API リクエストをプロバイダへ転送し、予算ガード・ログ制御・リージョン制御を実行する (K-4 / ADR-04)
+func (p *LLMProxy) ServeEmbeddingsForward(
+	w http.ResponseWriter,
+	r *http.Request,
+	tenantCtx *entity.TenantContext,
+	bodyBytes []byte,
+) {
+	p.metrics.IncActive()
+	defer p.metrics.DecActive()
+
+	ctx := r.Context()
+	gatewayStartTime := time.Now()
+
+	requestID := r.Header.Get("X-Request-ID")
+	if requestID == "" {
+		requestID = uuid.New().String()
+	}
+	traceParent := r.Header.Get("traceparent")
+
+	var req entity.EmbeddingRequest
+	if err := json.Unmarshal(bodyBytes, &req); err != nil {
+		sendError(w, http.StatusBadRequest, entity.ErrorTypeInvalidRequest, "Invalid JSON in embedding request: "+err.Error(), "")
+		return
+	}
+
+	if req.Model == "" {
+		sendError(w, http.StatusBadRequest, entity.ErrorTypeInvalidRequest, "model field is required in embedding request", "")
+		return
+	}
+
+	// 1. モデルエイリアス解決
+	resolvedModel := entity.ResolveModelAlias(req.Model)
+
+	// 2. 許可モデル制限の検証
+	if tenantCtx != nil && len(tenantCtx.AllowedModels) > 0 {
+		if !entity.ValidateModelAccess(tenantCtx.AllowedModels, resolvedModel) &&
+			!entity.ValidateModelAccess(tenantCtx.AllowedModels, req.Model) {
+			errResp := entity.NewStandardError(
+				http.StatusForbidden,
+				entity.ErrorTypeInvalidRequest,
+				fmt.Sprintf("Model '%s' is not allowed for this API Key. Allowed models: %v", req.Model, tenantCtx.AllowedModels),
+				"model_not_allowed",
+			)
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write(errResp.ToJSON())
+			return
+		}
+	}
+
+	// 3. リージョン制御 (Data Residency)
+	dataResidency := ""
+	if tenantCtx != nil && tenantCtx.DataResidency != "" {
+		dataResidency = tenantCtx.DataResidency
+	} else if r != nil {
+		dataResidency = r.Header.Get("X-Data-Residency")
+	}
+
+	// 4. 候補エンドポイントの解決 (ルーターがある場合は優先)
+	var candidates []entity.EndpointConfig
+	if p.router != nil {
+		candidates = p.router.ResolveCandidates(resolvedModel, dataResidency)
+	}
+
+	// 候補が未定義の場合のフォールバックプール構築
+	if len(candidates) == 0 {
+		cand := entity.EndpointConfig{
+			Name:          "azure-embeddings-fallback",
+			Provider:      "azure",
+			URL:           p.azureEndpoint,
+			Key:           p.azureAPIKey,
+			APIVersion:    p.azureAPIVersion,
+			DataResidency: "global",
+			Priority:      1,
+		}
+		if strings.EqualFold(dataResidency, "japan") && p.azureEndpointJapan != "" {
+			cand.URL = p.azureEndpointJapan
+			cand.DataResidency = "japan"
+			cand.Region = "japaneast"
+		}
+		candidates = append(candidates, cand)
+	}
+
+	// 5. 候補エンドポイント順次試行（フェイルオーバー）
+	for i, cand := range candidates {
+		targetReq, err := p.buildEmbeddingsRequest(ctx, &req, r, bodyBytes, resolvedModel, &cand, dataResidency)
+		if err != nil {
+			log.Printf("[WARN] Failed to prepare embeddings request for %s: %v", cand.Name, err)
+			continue
+		}
+		if targetReq == nil {
+			continue
+		}
+
+		targetReq.Header.Set("X-Request-ID", requestID)
+		if traceParent != "" {
+			targetReq.Header.Set("traceparent", traceParent)
+		}
+
+		hasNext := i < len(candidates)-1
+		retryNext := p.tryEmbeddings(w, r, targetReq, tenantCtx, resolvedModel, gatewayStartTime, requestID, &cand, hasNext)
+		if !retryNext {
+			return
+		}
+	}
+
+	sendError(w, http.StatusServiceUnavailable, entity.ErrorTypeVendorError, "All upstream embedding candidates failed or are unavailable", "")
+}
+
+func (p *LLMProxy) buildEmbeddingsRequest(
+	ctx context.Context,
+	req *entity.EmbeddingRequest,
+	httpReq *http.Request,
+	bodyBytes []byte,
+	resolvedModel string,
+	cand *entity.EndpointConfig,
+	dataResidency string,
+) (*http.Request, error) {
+	baseEndpoint := p.azureEndpoint
+	apiKey := p.azureAPIKey
+	apiVersion := p.azureAPIVersion
+	if apiVersion == "" {
+		apiVersion = "2024-02-15-preview"
+	}
+
+	if cand != nil {
+		if cand.URL != "" {
+			baseEndpoint = cand.URL
+		}
+		if key := cand.GetResolvedKey(); key != "" {
+			apiKey = key
+		}
+		if cand.APIVersion != "" {
+			apiVersion = cand.APIVersion
+		}
+	}
+
+	if strings.EqualFold(dataResidency, "japan") && p.azureEndpointJapan != "" && (cand == nil || cand.DataResidency != "japan") {
+		baseEndpoint = p.azureEndpointJapan
+	}
+
+	cleanBase := strings.TrimRight(baseEndpoint, "/")
+	if cleanBase == "" {
+		return nil, fmt.Errorf("no upstream endpoint configured for embeddings")
+	}
+
+	deploymentID := strings.TrimPrefix(resolvedModel, "azure/")
+	deploymentID = strings.TrimPrefix(deploymentID, "openai/")
+
+	var targetURL string
+	if strings.HasSuffix(cleanBase, "/openai/v1") || strings.HasSuffix(cleanBase, "/v1") {
+		targetURL = fmt.Sprintf("%s/embeddings", cleanBase)
+	} else if strings.Contains(cleanBase, "/openai/deployments/") {
+		if !strings.Contains(cleanBase, "api-version=") {
+			targetURL = fmt.Sprintf("%s?api-version=%s", cleanBase, apiVersion)
+		} else {
+			targetURL = cleanBase
+		}
+	} else if strings.HasSuffix(cleanBase, "/embeddings") {
+		targetURL = cleanBase
+	} else {
+		cleanRoot := strings.TrimSuffix(cleanBase, "/openai")
+		targetURL = fmt.Sprintf("%s/openai/deployments/%s/embeddings?api-version=%s", cleanRoot, deploymentID, apiVersion)
+	}
+
+	// 生 JSON 内の model フィールドを置換
+	forwardBody, err := entity.RewriteMessagesModel(bodyBytes, deploymentID)
+	if err != nil {
+		forwardBody = bodyBytes
+	}
+
+	newReq, err := http.NewRequestWithContext(ctx, http.MethodPost, targetURL, bytes.NewReader(forwardBody))
+	if err != nil {
+		return nil, err
+	}
+
+	newReq.Header.Set("Content-Type", "application/json")
+	if apiKey != "" {
+		newReq.Header.Set("api-key", apiKey)
+		newReq.Header.Set("Authorization", "Bearer "+apiKey)
+	}
+
+	for k, v := range httpReq.Header {
+		if strings.HasPrefix(strings.ToLower(k), "x-") {
+			newReq.Header[k] = v
+		}
+	}
+
+	return newReq, nil
+}
+
+func (p *LLMProxy) tryEmbeddings(
+	w http.ResponseWriter,
+	r *http.Request,
+	targetReq *http.Request,
+	tenantCtx *entity.TenantContext,
+	model string,
+	gatewayStartTime time.Time,
+	requestID string,
+	cand *entity.EndpointConfig,
+	hasNext bool,
+) bool {
+	clientCtx := r.Context()
+	reqCtx, cancelReq := context.WithCancel(clientCtx)
+	defer cancelReq()
+
+	targetReq = targetReq.WithContext(reqCtx)
+
+	vendorStartTime := time.Now()
+	resp, err := p.transport.RoundTrip(targetReq)
+	if err != nil {
+		if errors.Is(reqCtx.Err(), context.Canceled) {
+			log.Printf("[INFO] Client canceled embeddings request before headers. RequestID: %s", requestID)
+			return false
+		}
+		log.Printf("[ERROR] Vendor connection error for embeddings %s (RequestID: %s): %v", cand.Name, requestID, err)
+		if hasNext {
+			return true
+		}
+		sendError(w, http.StatusBadGateway, entity.ErrorTypeVendorError, "Vendor connection error", "")
+		return false
+	}
+	defer resp.Body.Close()
+
+	if isThrottledOrUnavailable(resp.StatusCode) && hasNext {
+		return true
+	}
+
+	respBody, err := io.ReadAll(resp.Body)
+	if err != nil {
+		sendError(w, http.StatusInternalServerError, entity.ErrorTypeInternalError, "Failed to read vendor embedding response", "")
+		return false
+	}
+
+	vendorDuration := time.Since(vendorStartTime)
+	totalDuration := time.Since(gatewayStartTime)
+	gatewayLatencyMs := (totalDuration - vendorDuration).Milliseconds()
+	if gatewayLatencyMs < 0 {
+		gatewayLatencyMs = 0
+	}
+
+	if resp.StatusCode >= 400 {
+		p.handleVendorErrorWithBody(w, resp.StatusCode, respBody)
+		return false
+	}
+
+	var embResp entity.EmbeddingResponse
+	var totalTokens, promptTokens int64
+	var cost float64
+	if err := json.Unmarshal(respBody, &embResp); err == nil {
+		promptTokens = int64(embResp.Usage.PromptTokens)
+		totalTokens = int64(embResp.Usage.TotalTokens)
+		if totalTokens == 0 && promptTokens > 0 {
+			totalTokens = promptTokens
+		}
+
+		engine := p.pricingEngine
+		if engine == nil {
+			engine = entity.DefaultEngine()
+		}
+		cost, _ = engine.CalculateCost(model, totalTokens, 0, 0, 0)
+
+		if totalTokens > 0 {
+			p.recordUsage(tenantCtx, model, promptTokens, 0, totalTokens, cost)
+		}
+	} else {
+		log.Printf("[WARN] Failed to parse embeddings response JSON for usage extraction: %v", err)
+	}
+
+	// K-6: 本文（input や embedding ベクトル）は一切出力せず、メタデータのみをログ記録
+	log.Printf("[OBSERVABILITY] Embeddings Finished -> RequestID: %s, Total: %dms, Vendor: %dms, Gateway: %dms, Tokens: %d, Cost: $%.6f\n",
+		requestID, totalDuration.Milliseconds(), vendorDuration.Milliseconds(), gatewayLatencyMs, totalTokens, cost)
+
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("X-Request-ID", requestID)
+	w.WriteHeader(resp.StatusCode)
+	_, _ = w.Write(respBody)
+
+	serviceID := "unknown"
+	if tenantCtx != nil && tenantCtx.ServiceID != "" {
+		serviceID = tenantCtx.ServiceID
+	}
+	p.metrics.RecordRequest(model, false, resp.StatusCode, totalDuration, serviceID)
+	p.metrics.RecordTokens(model, promptTokens, 0, totalTokens, cost, serviceID)
+	return false
 }

@@ -214,6 +214,44 @@ func (h *Handler) Messages(w http.ResponseWriter, r *http.Request) {
 	h.chatUseCase.HandleMessages(w, r, tenantCtx, bodyBytes)
 }
 
+// Embeddings は OpenAI 互換の埋め込みエンドポイント (POST /v1/embeddings)
+func (h *Handler) Embeddings(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		WriteError(w, entity.NewStandardError(
+			http.StatusMethodNotAllowed,
+			entity.ErrorTypeInvalidRequest,
+			"Method not allowed",
+			"",
+		))
+		return
+	}
+
+	tenantCtx := GetTenantContextFromContext(r.Context())
+	if tenantCtx == nil {
+		WriteError(w, entity.NewStandardError(
+			http.StatusUnauthorized,
+			entity.ErrorTypeUnauthorized,
+			"Unauthorized",
+			"",
+		))
+		return
+	}
+
+	bodyBytes, err := io.ReadAll(r.Body)
+	if err != nil {
+		WriteError(w, entity.NewStandardError(
+			http.StatusBadRequest,
+			entity.ErrorTypeInvalidRequest,
+			"Failed to read request body",
+			"",
+		))
+		return
+	}
+	defer r.Body.Close()
+
+	h.chatUseCase.HandleEmbeddings(w, r, tenantCtx, bodyBytes)
+}
+
 // Realtime は WebSocket パススルーエンドポイント (GET /v1/realtime)
 func (h *Handler) Realtime(w http.ResponseWriter, r *http.Request) {
 	tenantCtx := GetTenantContextFromContext(r.Context())

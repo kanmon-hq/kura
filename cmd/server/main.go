@@ -159,6 +159,8 @@ func main() {
 	// プロキシ & WebSocket
 	llmProxy := proxy.NewLLMProxy(usageLogger, costStore, usageStore, pricingEngine, promMetrics)
 	llmProxy.SetBedrockConfig(cfg.BedrockRegion, cfg.BedrockEndpoint, cfg.BedrockAPIKey)
+	llmProxy.SetAzureConfig(cfg.AzureOpenAIEndpoint, cfg.AzureOpenAIAPIKey, cfg.AzureAPIVersion, cfg.AzureOpenAIEndpointJapan)
+	llmProxy.SetRouter(router)
 	realtimeProxy := websocket.NewRealtimeProxy(cfg)
 
 	// 4. ユースケース層の初期化

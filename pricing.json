@@ -148,6 +148,38 @@
       "output_cost": 4.00,
       "cached_input_cost": 0.08,
       "reasoning_cost": 4.00
+    },
+    "text-embedding-3-small": {
+      "input_cost": 0.02,
+      "output_cost": 0.00
+    },
+    "azure/text-embedding-3-small": {
+      "input_cost": 0.02,
+      "output_cost": 0.00
+    },
+    "text-embedding-3-large": {
+      "input_cost": 0.13,
+      "output_cost": 0.00
+    },
+    "azure/text-embedding-3-large": {
+      "input_cost": 0.13,
+      "output_cost": 0.00
+    },
+    "text-embedding-ada-002": {
+      "input_cost": 0.10,
+      "output_cost": 0.00
+    },
+    "azure/text-embedding-ada-002": {
+      "input_cost": 0.10,
+      "output_cost": 0.00
+    },
+    "amazon.titan-embed-text-v1": {
+      "input_cost": 0.10,
+      "output_cost": 0.00
+    },
+    "amazon.titan-embed-text-v2:0": {
+      "input_cost": 0.02,
+      "output_cost": 0.00
     }
   },
   "aliases": {

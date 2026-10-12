@@ -14,6 +14,7 @@ import (
 type ChatUseCase interface {
 	HandleChatCompletion(w http.ResponseWriter, r *http.Request, tenantCtx *entity.TenantContext, req *entity.ChatCompletionRequest)
 	HandleMessages(w http.ResponseWriter, r *http.Request, tenantCtx *entity.TenantContext, bodyBytes []byte)
+	HandleEmbeddings(w http.ResponseWriter, r *http.Request, tenantCtx *entity.TenantContext, bodyBytes []byte)
 	RegisterAdapter(prefix string, adapter service.Adapter)
 	RegisterProviderAdapter(provider string, adapter service.Adapter)
 	SetRouter(router *entity.Router)
@@ -153,4 +154,14 @@ func (u *chatUseCase) HandleMessages(
 ) {
 	u.proxy.ServeMessagesForward(w, r, tenantCtx, bodyBytes)
 }
+
+func (u *chatUseCase) HandleEmbeddings(
+	w http.ResponseWriter,
+	r *http.Request,
+	tenantCtx *entity.TenantContext,
+	bodyBytes []byte,
+) {
+	u.proxy.ServeEmbeddingsForward(w, r, tenantCtx, bodyBytes)
+}
+
 
