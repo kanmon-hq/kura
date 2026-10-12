@@ -284,6 +284,9 @@ func SetupHumaAPI(
 
 	// 1-2. Readiness プローブ (/readyz)
 	readyHandler := func(ctx context.Context, input *struct{}) (*HealthOutput, error) {
+		if handler != nil && handler.IsShuttingDown() {
+			return nil, huma.Error503ServiceUnavailable("server is gracefully shutting down")
+		}
 		out := &HealthOutput{}
 		out.Body.Status = "ready"
 		out.Body.Database = "connected"

@@ -14,7 +14,9 @@ RUN go mod download || true
 
 # ソースコードコピー & ビルド
 COPY . .
-RUN CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o /app/bin/server ./cmd/server
+ARG TARGETOS
+ARG TARGETARCH
+RUN CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH:-amd64} go build -trimpath -ldflags="-s -w" -o /app/bin/server ./cmd/server
 
 # ==========================================
 # 2. Runtime Stage (Minimal Alpine)

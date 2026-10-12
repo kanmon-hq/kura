@@ -44,6 +44,11 @@ func (h *Handler) SetShuttingDown(val bool) {
 	h.isShuttingDown.Store(val)
 }
 
+// IsShuttingDown はシャットダウン移行中かどうかを返す
+func (h *Handler) IsShuttingDown() bool {
+	return h.isShuttingDown.Load()
+}
+
 // Liveness はプロセスの死活監視用エンドポイント (GET /livez)
 // 外部依存関係を見ず、プロセスが稼働中であれば常に 200 OK を返す
 func (h *Handler) Liveness(w http.ResponseWriter, r *http.Request) {
