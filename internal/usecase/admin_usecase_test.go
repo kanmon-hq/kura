@@ -73,4 +73,17 @@ func TestAdminUseCase_AllMethods(t *testing.T) {
 	if err != nil || tCfg != nil {
 		t.Fatalf("expected tenant config to be nil after deletion")
 	}
+
+	// 5. DeleteService - バリデーション & 正常削除
+	if err := adminUC.DeleteService(ctx, ""); err == nil {
+		t.Fatalf("expected error when service_id is empty")
+	}
+	if err := adminUC.DeleteService(ctx, "svc-1"); err != nil {
+		t.Fatalf("failed to delete service: %v", err)
+	}
+	sCfg, err := store.GetServiceConfig(ctx, "svc-1")
+	if err != nil || sCfg != nil {
+		t.Fatalf("expected service config to be nil after deletion")
+	}
 }
+

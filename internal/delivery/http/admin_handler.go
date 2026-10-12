@@ -188,3 +188,38 @@ func (h *AdminHandler) DeleteTenant(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// DeleteService はサービスの全データ（設定・配下テナント・利用実績・カウンター）を物理削除する (DELETE /v1/admin/services/{service_id})
+func (h *AdminHandler) DeleteService(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodDelete {
+		WriteError(w, entity.NewStandardError(http.StatusMethodNotAllowed, entity.ErrorTypeInvalidRequest, "Method not allowed", ""))
+		return
+	}
+
+	if !h.verifyAdminAuth(r) {
+		WriteError(w, entity.NewStandardError(http.StatusUnauthorized, entity.ErrorTypeUnauthorized, "Invalid or missing admin API key", "admin_unauthorized"))
+		return
+	}
+
+	serviceID := r.PathValue("service_id")
+	if serviceID == "" {
+		serviceID = r.URL.Query().Get("service_id")
+	}
+
+	if serviceID == "" {
+		WriteError(w, entity.NewStandardError(http.StatusBadRequest, entity.ErrorTypeInvalidRequest, "service_id is required", ""))
+		return
+	}
+
+	if err := h.adminUseCase.DeleteService(r.Context(), serviceID); err != nil {
+		WriteError(w, entity.NewStandardError(http.StatusInternalServerError, entity.ErrorTypeInternalError, err.Error(), ""))
+		return
+	}
+
+	WriteJSON(w, http.StatusOK, map[string]any{
+		"status":     "ok",
+		"message":    "Service data deleted successfully",
+		"service_id": serviceID,
+	})
+}
+
+

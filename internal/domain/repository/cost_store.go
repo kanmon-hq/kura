@@ -35,6 +35,9 @@ type CostStore interface {
 	// DeleteTenantData は指定テナントの全設定・利用カウンターデータを物理削除する (解約時クリーンアップ用)
 	DeleteTenantData(ctx context.Context, serviceID, tenantID string) error
 
+	// DeleteServiceData は指定サービスの全設定・カウンター・配下データを物理削除する (サービス解約時クリーンアップ用)
+	DeleteServiceData(ctx context.Context, serviceID string) error
+
 	// Ping はストアへの疎通健全性を確認する
 	Ping(ctx context.Context) error
 }

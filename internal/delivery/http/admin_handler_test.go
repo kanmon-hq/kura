@@ -19,11 +19,19 @@ type mockAdminUseCase struct {
 	setTenantLimitFn    func(ctx context.Context, req *usecase.SetLimitRequest) error
 	listNotificationsFn func(ctx context.Context, limit int) ([]*entity.Notification, error)
 	deleteTenantFn      func(ctx context.Context, serviceID, tenantID string) error
+	deleteServiceFn     func(ctx context.Context, serviceID string) error
 }
 
 func (m *mockAdminUseCase) DeleteTenant(ctx context.Context, serviceID, tenantID string) error {
 	if m.deleteTenantFn != nil {
 		return m.deleteTenantFn(ctx, serviceID, tenantID)
+	}
+	return nil
+}
+
+func (m *mockAdminUseCase) DeleteService(ctx context.Context, serviceID string) error {
+	if m.deleteServiceFn != nil {
+		return m.deleteServiceFn(ctx, serviceID)
 	}
 	return nil
 }
@@ -404,4 +412,67 @@ func TestAdminHandler_DeleteTenant(t *testing.T) {
 		}
 	})
 }
+
+func TestAdminHandler_DeleteService(t *testing.T) {
+	mockAdmin := &mockAdminUseCase{
+		deleteServiceFn: func(ctx context.Context, serviceID string) error {
+			if serviceID == "err-svc" {
+				return errors.New("db error")
+			}
+			return nil
+		},
+	}
+	h := NewAdminHandler(mockAdmin, nil, "secret123")
+
+	t.Run("success", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodDelete, "/v1/admin/services/my-svc", nil)
+		req.SetPathValue("service_id", "my-svc")
+		req.Header.Set("Authorization", "Bearer secret123")
+		rec := httptest.NewRecorder()
+		h.DeleteService(rec, req)
+
+		if rec.Code != http.StatusOK {
+			t.Errorf("Expected 200 OK, got %d (body: %s)", rec.Code, rec.Body.String())
+		}
+		var resp map[string]any
+		_ = json.Unmarshal(rec.Body.Bytes(), &resp)
+		if resp["status"] != "ok" || resp["service_id"] != "my-svc" {
+			t.Errorf("Unexpected response: %+v", resp)
+		}
+	})
+
+	t.Run("unauthorized", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodDelete, "/v1/admin/services/my-svc", nil)
+		rec := httptest.NewRecorder()
+		h.DeleteService(rec, req)
+
+		if rec.Code != http.StatusUnauthorized {
+			t.Errorf("Expected 401 Unauthorized, got %d", rec.Code)
+		}
+	})
+
+	t.Run("missing service_id", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodDelete, "/v1/admin/services/", nil)
+		req.Header.Set("Authorization", "Bearer secret123")
+		rec := httptest.NewRecorder()
+		h.DeleteService(rec, req)
+
+		if rec.Code != http.StatusBadRequest {
+			t.Errorf("Expected 400 Bad Request, got %d", rec.Code)
+		}
+	})
+
+	t.Run("usecase error", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodDelete, "/v1/admin/services/err-svc", nil)
+		req.SetPathValue("service_id", "err-svc")
+		req.Header.Set("Authorization", "Bearer secret123")
+		rec := httptest.NewRecorder()
+		h.DeleteService(rec, req)
+
+		if rec.Code != http.StatusInternalServerError {
+			t.Errorf("Expected 500 Internal Server Error, got %d", rec.Code)
+		}
+	})
+}
+
 

@@ -392,6 +392,20 @@ func (c *CachedCostStore) DeleteTenantData(ctx context.Context, serviceID, tenan
 	return c.underlying.DeleteTenantData(ctx, serviceID, tenantID)
 }
 
+func (c *CachedCostStore) DeleteServiceData(ctx context.Context, serviceID string) error {
+	c.InvalidateService(serviceID)
+
+	c.bufferMu.Lock()
+	for k := range c.buffer {
+		if k.serviceID == serviceID {
+			delete(c.buffer, k)
+		}
+	}
+	c.bufferMu.Unlock()
+
+	return c.underlying.DeleteServiceData(ctx, serviceID)
+}
+
 func (c *CachedCostStore) Ping(ctx context.Context) error {
 	return c.underlying.Ping(ctx)
 }

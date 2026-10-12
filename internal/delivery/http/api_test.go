@@ -50,6 +50,7 @@ func TestSetupHumaAPI_DocsAndOpenAPI(t *testing.T) {
 		"/v1/admin/jobs/run",
 		"/v1/admin/notifications",
 		"/v1/admin/services/{service_id}/tenants/{tenant_id}",
+		"/v1/admin/services/{service_id}",
 	}
 	for _, p := range expectedPaths {
 		if _, exists := paths[p]; !exists {
@@ -248,6 +249,60 @@ func TestSetupHumaAPI_DeleteTenant(t *testing.T) {
 		t.Errorf("expected 401 Unauthorized without credentials, got %d", recNoAuth.Code)
 	}
 }
+
+func TestSetupHumaAPI_DeleteService(t *testing.T) {
+	mux := http.NewServeMux()
+	deletedService := ""
+	mockAdmin := &mockAdminUseCase{
+		deleteServiceFn: func(ctx context.Context, serviceID string) error {
+			deletedService = serviceID
+			return nil
+		},
+	}
+	adminHandler := NewAdminHandler(mockAdmin, nil, "admin-secret-key")
+	authMW := NewAuthMiddleware(nil, GatewayAuthConfig{
+		SharedSecret: "gw-secret-val",
+	})
+
+	SetupHumaAPI(mux, nil, authMW, adminHandler, "", "")
+
+	// 1. 管理者キーで削除
+	reqAdmin := httptest.NewRequest(http.MethodDelete, "/v1/admin/services/svc-alpha", nil)
+	reqAdmin.Header.Set("Authorization", "Bearer admin-secret-key")
+	recAdmin := httptest.NewRecorder()
+	mux.ServeHTTP(recAdmin, reqAdmin)
+
+	if recAdmin.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK with admin key, got %d (body: %s)", recAdmin.Code, recAdmin.Body.String())
+	}
+	if deletedService != "svc-alpha" {
+		t.Errorf("expected deleted service svc-alpha, got %s", deletedService)
+	}
+
+	// 2. GatewaySecret で削除 (C-4 連携用)
+	deletedService = ""
+	reqGW := httptest.NewRequest(http.MethodDelete, "/v1/admin/services/svc-gamma", nil)
+	reqGW.Header.Set("X-Gateway-Secret", "gw-secret-val")
+	recGW := httptest.NewRecorder()
+	mux.ServeHTTP(recGW, reqGW)
+
+	if recGW.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK with gateway secret, got %d (body: %s)", recGW.Code, recGW.Body.String())
+	}
+	if deletedService != "svc-gamma" {
+		t.Errorf("expected deleted service svc-gamma, got %s", deletedService)
+	}
+
+	// 3. 認証なしは 401
+	reqNoAuth := httptest.NewRequest(http.MethodDelete, "/v1/admin/services/svc-alpha", nil)
+	recNoAuth := httptest.NewRecorder()
+	mux.ServeHTTP(recNoAuth, reqNoAuth)
+
+	if recNoAuth.Code != http.StatusUnauthorized {
+		t.Errorf("expected 401 Unauthorized without credentials, got %d", recNoAuth.Code)
+	}
+}
+
 
 
 

@@ -342,6 +342,45 @@ func (m *MemoryStore) DeleteTenantData(ctx context.Context, serviceID, tenantID 
 	return nil
 }
 
+func (m *MemoryStore) DeleteServiceData(ctx context.Context, serviceID string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	// 1. サービス設定削除
+	delete(m.serviceConfigs, serviceID)
+
+	// 2. サービスコストカウンター削除
+	svcCostPrefix := serviceID + "#"
+	for k := range m.serviceCosts {
+		if strings.HasPrefix(k, svcCostPrefix) {
+			delete(m.serviceCosts, k)
+		}
+	}
+
+	// 3. 配下のテナント設定削除
+	for k := range m.tenantConfigs {
+		if strings.HasPrefix(k, svcCostPrefix) {
+			delete(m.tenantConfigs, k)
+		}
+	}
+
+	// 4. 配下のテナントコストカウンター削除
+	for k := range m.tenantCosts {
+		if strings.HasPrefix(k, svcCostPrefix) {
+			delete(m.tenantCosts, k)
+		}
+	}
+
+	// 5. 配下のテナント利用実績削除
+	for k := range m.usages {
+		if strings.HasPrefix(k, svcCostPrefix) {
+			delete(m.usages, k)
+		}
+	}
+
+	return nil
+}
+
 func (m *MemoryStore) Ping(ctx context.Context) error {
 	return nil
 }

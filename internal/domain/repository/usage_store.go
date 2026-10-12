@@ -35,6 +35,9 @@ type UsageStore interface {
 	// DeleteTenantData は指定テナントの月次利用実績および設定データを物理削除する (解約時クリーンアップ用)
 	DeleteTenantData(ctx context.Context, serviceID, tenantID string) error
 
+	// DeleteServiceData は指定サービスの全利用実績・レポート・設定データを物理削除する (サービス解約時クリーンアップ用)
+	DeleteServiceData(ctx context.Context, serviceID string) error
+
 	// Ping はストアへの疎通健全性を確認する
 	Ping(ctx context.Context) error
 }

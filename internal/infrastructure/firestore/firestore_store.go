@@ -710,3 +710,47 @@ func (s *FirestoreStore) DeleteTenantData(ctx context.Context, serviceID, tenant
 	return nil
 }
 
+func (s *FirestoreStore) DeleteServiceData(ctx context.Context, serviceID string) error {
+	// 1. サービス設定削除
+	_, _ = s.client.Collection(colServiceConfigs).Doc(serviceID).Delete(ctx)
+
+	// 2. 配下の全テナント設定削除
+	tenantConfigIter := s.client.Collection(colTenantConfigs).
+		Where("service_id", "==", serviceID).
+		Documents(ctx)
+	for {
+		doc, err := tenantConfigIter.Next()
+		if errors.Is(err, iterator.Done) || err != nil {
+			break
+		}
+		_, _ = doc.Ref.Delete(ctx)
+	}
+
+	// 3. 配下の全利用実績削除
+	usageIter := s.client.Collection(colTenantUsage).
+		Where("service_id", "==", serviceID).
+		Documents(ctx)
+	for {
+		doc, err := usageIter.Next()
+		if errors.Is(err, iterator.Done) || err != nil {
+			break
+		}
+		_, _ = doc.Ref.Delete(ctx)
+	}
+
+	// 4. 配下の全コストカウンター削除
+	counterIter := s.client.Collection(colCostCounters).
+		Where("service_id", "==", serviceID).
+		Documents(ctx)
+	for {
+		doc, err := counterIter.Next()
+		if errors.Is(err, iterator.Done) || err != nil {
+			break
+		}
+		_, _ = doc.Ref.Delete(ctx)
+	}
+
+	return nil
+}
+
+

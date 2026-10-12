@@ -128,6 +128,9 @@ func (m *mockQuotaRepo) ListNotifications(ctx context.Context, limit int) ([]*en
 func (m *mockQuotaRepo) DeleteTenantData(ctx context.Context, serviceID, tenantID string) error {
 	return nil
 }
+func (m *mockQuotaRepo) DeleteServiceData(ctx context.Context, serviceID string) error {
+	return nil
+}
 func (m *mockQuotaRepo) Ping(ctx context.Context) error {
 	return nil
 }

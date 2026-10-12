@@ -21,6 +21,7 @@ type AdminUseCase interface {
 	GetMonthlyUsage(ctx context.Context, serviceID, month string) (*entity.ServiceMonthlyReport, error)
 	SetTenantLimit(ctx context.Context, req *SetLimitRequest) error
 	DeleteTenant(ctx context.Context, serviceID, tenantID string) error
+	DeleteService(ctx context.Context, serviceID string) error
 	ListNotifications(ctx context.Context, limit int) ([]*entity.Notification, error)
 }
 
@@ -91,7 +92,24 @@ func (u *adminUseCase) DeleteTenant(ctx context.Context, serviceID, tenantID str
 	return nil
 }
 
+func (u *adminUseCase) DeleteService(ctx context.Context, serviceID string) error {
+	if serviceID == "" {
+		return fmt.Errorf("service_id is required")
+	}
+
+	if err := u.costStore.DeleteServiceData(ctx, serviceID); err != nil {
+		return fmt.Errorf("failed to delete service from cost store: %w", err)
+	}
+
+	if err := u.usageStore.DeleteServiceData(ctx, serviceID); err != nil {
+		return fmt.Errorf("failed to delete service from usage store: %w", err)
+	}
+
+	return nil
+}
+
 func (u *adminUseCase) ListNotifications(ctx context.Context, limit int) ([]*entity.Notification, error) {
 	return u.usageStore.ListNotifications(ctx, limit)
 }
+
 

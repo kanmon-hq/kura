@@ -618,6 +618,56 @@ func (r *dynamodbQuotaRepository) DeleteTenantData(ctx context.Context, serviceI
 	return nil
 }
 
+func (r *dynamodbQuotaRepository) DeleteServiceData(ctx context.Context, serviceID string) error {
+	// 1. サービス設定マスター削除
+	svcPK := entity.BuildServiceMetadataPK(serviceID)
+	svcSK := entity.BuildServiceMetadataSK()
+	_, _ = r.client.DeleteItem(ctx, &dynamodb.DeleteItemInput{
+		TableName: aws.String(r.tableName),
+		Key: map[string]types.AttributeValue{
+			"pk": &types.AttributeValueMemberS{Value: svcPK},
+			"sk": &types.AttributeValueMemberS{Value: svcSK},
+		},
+	})
+
+	// 2. GSI_ServiceUsage から配下の月次利用実績をクエリして削除
+	gsiInput := &dynamodb.QueryInput{
+		TableName:              aws.String(r.tableName),
+		IndexName:              aws.String(GSIServiceUsage),
+		KeyConditionExpression: aws.String("service_id = :serviceID"),
+		ExpressionAttributeValues: map[string]types.AttributeValue{
+			":serviceID": &types.AttributeValueMemberS{Value: serviceID},
+		},
+	}
+	for {
+		out, err := r.client.Query(ctx, gsiInput)
+		if err != nil {
+			log.Printf("[WARN] DynamoDB Query GSI error during DeleteServiceData, fallback to memory: %v", err)
+			return r.fallback.DeleteServiceData(ctx, serviceID)
+		}
+		for _, item := range out.Items {
+			pkVal, ok1 := item["pk"].(*types.AttributeValueMemberS)
+			skVal, ok2 := item["sk"].(*types.AttributeValueMemberS)
+			if ok1 && ok2 {
+				_, _ = r.client.DeleteItem(ctx, &dynamodb.DeleteItemInput{
+					TableName: aws.String(r.tableName),
+					Key: map[string]types.AttributeValue{
+						"pk": pkVal,
+						"sk": skVal,
+					},
+				})
+			}
+		}
+		if out.LastEvaluatedKey == nil {
+			break
+		}
+		gsiInput.ExclusiveStartKey = out.LastEvaluatedKey
+	}
+
+	_ = r.fallback.DeleteServiceData(ctx, serviceID)
+	return nil
+}
+
 func (r *dynamodbQuotaRepository) Ping(ctx context.Context) error {
 	_, err := r.client.DescribeTable(ctx, &dynamodb.DescribeTableInput{
 		TableName: aws.String(r.tableName),
@@ -1098,6 +1148,32 @@ func (m *memoryQuotaRepository) DeleteTenantData(ctx context.Context, serviceID,
 			delete(m.tenantUsages, key)
 		}
 	}
+	return nil
+}
+
+func (m *memoryQuotaRepository) DeleteServiceData(ctx context.Context, serviceID string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	// 1. サービス設定を削除
+	delete(m.serviceConfigs, serviceID)
+
+	// 2. 配下のテナント設定を削除
+	tenantPrefix := serviceID + ":"
+	for k := range m.tenantConfigs {
+		if strings.HasPrefix(k, tenantPrefix) {
+			delete(m.tenantConfigs, k)
+		}
+	}
+
+	// 3. 配下のテナント利用実績を削除
+	usagePrefix := "SVC#" + serviceID + "#"
+	for k := range m.tenantUsages {
+		if strings.HasPrefix(k, usagePrefix) {
+			delete(m.tenantUsages, k)
+		}
+	}
+
 	return nil
 }
 

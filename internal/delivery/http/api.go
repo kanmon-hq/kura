@@ -163,6 +163,23 @@ type AdminDeleteTenantOutput struct {
 	} `doc:"テナント削除結果"`
 }
 
+// AdminDeleteServiceInput はサービスデータ物理削除入力型
+type AdminDeleteServiceInput struct {
+	Authorization string `header:"Authorization" doc:"管理者用マスター API キー (Bearer 形式)" example:"Bearer sk-admin-master-key"`
+	GatewaySecret string `header:"X-Gateway-Secret" doc:"ゲートウェイ共有シークレット (GATEWAY_SHARED_SECRET)" example:"gw_secret_abcdef1234567890abcdef1234567890"`
+	ServiceID     string `path:"service_id" doc:"削除対象サービス識別子" required:"true" example:"payment-service"`
+}
+
+// AdminDeleteServiceOutput はサービスデータ物理削除出力型
+type AdminDeleteServiceOutput struct {
+	Body struct {
+		Status    string `json:"status" example:"ok" doc:"実行結果ステータス"`
+		Message   string `json:"message" example:"Service data deleted successfully" doc:"完了メッセージ"`
+		ServiceID string `json:"service_id" example:"payment-service" doc:"対象サービス識別子"`
+	} `doc:"サービス削除結果"`
+}
+
+
 
 // verifyAdmin は管理者キーの適合性を検証する
 func verifyAdmin(adminHandler *AdminHandler, authHeader string) bool {
@@ -564,6 +581,42 @@ func SetupHumaAPI(
 		out.Body.Message = "Tenant data deleted successfully"
 		out.Body.ServiceID = input.ServiceID
 		out.Body.TenantID = input.TenantID
+		return out, nil
+	})
+
+	// 12. DELETE /v1/admin/services/{service_id}
+	huma.Register(api, huma.Operation{
+		OperationID: "delete-service-data",
+		Method:      http.MethodDelete,
+		Path:        "/v1/admin/services/{service_id}",
+		Summary:     "サービス全データの物理削除",
+		Description: "サービス解約時などに、指定された service_id に紐づくサービス設定マスター、カウンター、および配下の全テナント利用実績を一括で物理削除する。冪等性を持ち、存在しない場合も成功を返す。",
+		Tags:        []string{"管理者向け API (Admin)"},
+		Security: []map[string][]string{
+			{"AdminAuth": {}},
+			{"GatewayAuth": {}},
+		},
+	}, func(ctx context.Context, input *AdminDeleteServiceInput) (*AdminDeleteServiceOutput, error) {
+		isAdmin := verifyAdmin(adminHandler, input.Authorization)
+		isGateway := false
+		if authMiddleware != nil {
+			isGateway = VerifyGatewaySecret(input.GatewaySecret, authMiddleware.GatewayAuthConfig().SharedSecret, authMiddleware.GatewayAuthConfig().SharedSecretPrevious)
+		}
+		if !isAdmin && !isGateway {
+			return nil, huma.Error401Unauthorized("Invalid or missing admin API key or gateway secret")
+		}
+		if adminHandler == nil || adminHandler.UseCase() == nil {
+			return nil, huma.Error500InternalServerError("Admin usecase not configured")
+		}
+
+		if err := adminHandler.UseCase().DeleteService(ctx, input.ServiceID); err != nil {
+			return nil, huma.Error500InternalServerError("Failed to delete service: " + err.Error())
+		}
+
+		out := &AdminDeleteServiceOutput{}
+		out.Body.Status = "ok"
+		out.Body.Message = "Service data deleted successfully"
+		out.Body.ServiceID = input.ServiceID
 		return out, nil
 	})
 

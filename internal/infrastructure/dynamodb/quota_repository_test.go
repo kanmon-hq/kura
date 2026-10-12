@@ -382,4 +382,14 @@ func TestDynamoDBQuotaRepository_AllMethods(t *testing.T) {
 	if delCost != 0 || delTokens != 0 {
 		t.Errorf("expected zero cost and tokens after delete, got cost=%f, tokens=%d", delCost, delTokens)
 	}
+
+	// DeleteServiceData
+	_ = repo.SetServiceLimit(ctx, "svc-wrap", 500.0, "payg")
+	if err := repo.DeleteServiceData(ctx, "svc-wrap"); err != nil {
+		t.Fatalf("failed to delete service data: %v", err)
+	}
+	delSvcCfg, _ := repo.GetServiceConfig(ctx, "svc-wrap")
+	if delSvcCfg != nil {
+		t.Errorf("expected service config to be deleted, got %v", delSvcCfg)
+	}
 }

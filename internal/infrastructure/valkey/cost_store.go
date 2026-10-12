@@ -236,6 +236,22 @@ func (s *ValkeyCostStore) DeleteTenantData(ctx context.Context, serviceID, tenan
 	return nil
 }
 
+func (s *ValkeyCostStore) DeleteServiceData(ctx context.Context, serviceID string) error {
+	pattern := fmt.Sprintf("{kura:svc:%s}:*", serviceID)
+	iter := s.client.Scan(ctx, 0, pattern, 0).Iterator()
+	var keys []string
+	for iter.Next(ctx) {
+		keys = append(keys, iter.Val())
+	}
+	if err := iter.Err(); err != nil {
+		return err
+	}
+	if len(keys) > 0 {
+		return s.client.Del(ctx, keys...).Err()
+	}
+	return nil
+}
+
 func (s *ValkeyCostStore) Ping(ctx context.Context) error {
 	return s.client.Ping(ctx).Err()
 }

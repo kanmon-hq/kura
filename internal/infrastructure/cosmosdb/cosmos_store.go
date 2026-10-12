@@ -792,3 +792,62 @@ func (s *CosmosStore) DeleteTenantData(ctx context.Context, serviceID, tenantID 
 	return nil
 }
 
+func (s *CosmosStore) DeleteServiceData(ctx context.Context, serviceID string) error {
+	// 1. CONFIG#<serviceID> の全アイテム削除
+	configPK := azcosmos.NewPartitionKeyString(fmt.Sprintf("CONFIG#%s", serviceID))
+	configPager := s.container.NewQueryItemsPager("SELECT c.id FROM c", configPK, nil)
+	for configPager.More() {
+		page, err := configPager.NextPage(ctx)
+		if err != nil {
+			break
+		}
+		for _, bytes := range page.Items {
+			var row struct {
+				ID string `json:"id"`
+			}
+			if err := json.Unmarshal(bytes, &row); err == nil && row.ID != "" {
+				_, _ = s.container.DeleteItem(ctx, configPK, row.ID, nil)
+			}
+		}
+	}
+
+	// 2. COUNTER#<serviceID> の全アイテム削除
+	counterPK := azcosmos.NewPartitionKeyString(fmt.Sprintf("COUNTER#%s", serviceID))
+	counterPager := s.container.NewQueryItemsPager("SELECT c.id FROM c", counterPK, nil)
+	for counterPager.More() {
+		page, err := counterPager.NextPage(ctx)
+		if err != nil {
+			break
+		}
+		for _, bytes := range page.Items {
+			var row struct {
+				ID string `json:"id"`
+			}
+			if err := json.Unmarshal(bytes, &row); err == nil && row.ID != "" {
+				_, _ = s.container.DeleteItem(ctx, counterPK, row.ID, nil)
+			}
+		}
+	}
+
+	// 3. USAGE#<serviceID> の全アイテム削除
+	usagePK := azcosmos.NewPartitionKeyString(fmt.Sprintf("USAGE#%s", serviceID))
+	usagePager := s.container.NewQueryItemsPager("SELECT c.id FROM c", usagePK, nil)
+	for usagePager.More() {
+		page, err := usagePager.NextPage(ctx)
+		if err != nil {
+			break
+		}
+		for _, bytes := range page.Items {
+			var row struct {
+				ID string `json:"id"`
+			}
+			if err := json.Unmarshal(bytes, &row); err == nil && row.ID != "" {
+				_, _ = s.container.DeleteItem(ctx, usagePK, row.ID, nil)
+			}
+		}
+	}
+
+	return nil
+}
+
+
