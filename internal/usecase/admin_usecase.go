@@ -20,6 +20,7 @@ type SetLimitRequest struct {
 type AdminUseCase interface {
 	GetMonthlyUsage(ctx context.Context, serviceID, month string) (*entity.ServiceMonthlyReport, error)
 	SetTenantLimit(ctx context.Context, req *SetLimitRequest) error
+	DeleteTenant(ctx context.Context, serviceID, tenantID string) error
 	ListNotifications(ctx context.Context, limit int) ([]*entity.Notification, error)
 }
 
@@ -71,6 +72,26 @@ func (u *adminUseCase) SetTenantLimit(ctx context.Context, req *SetLimitRequest)
 	return u.costStore.SetServiceLimit(ctx, req.ServiceID, req.CostLimit, req.BillingType)
 }
 
+func (u *adminUseCase) DeleteTenant(ctx context.Context, serviceID, tenantID string) error {
+	if serviceID == "" {
+		return fmt.Errorf("service_id is required")
+	}
+	if tenantID == "" {
+		return fmt.Errorf("tenant_id is required")
+	}
+
+	if err := u.costStore.DeleteTenantData(ctx, serviceID, tenantID); err != nil {
+		return fmt.Errorf("failed to delete tenant from cost store: %w", err)
+	}
+
+	if err := u.usageStore.DeleteTenantData(ctx, serviceID, tenantID); err != nil {
+		return fmt.Errorf("failed to delete tenant from usage store: %w", err)
+	}
+
+	return nil
+}
+
 func (u *adminUseCase) ListNotifications(ctx context.Context, limit int) ([]*entity.Notification, error) {
 	return u.usageStore.ListNotifications(ctx, limit)
 }
+

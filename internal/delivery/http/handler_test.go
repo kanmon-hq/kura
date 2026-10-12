@@ -78,6 +78,9 @@ func (m *mockQuotaRepoForHealth) SaveNotification(ctx context.Context, ntf *enti
 func (m *mockQuotaRepoForHealth) ListNotifications(ctx context.Context, limit int) ([]*entity.Notification, error) {
 	return nil, nil
 }
+func (m *mockQuotaRepoForHealth) DeleteTenantData(ctx context.Context, serviceID, tenantID string) error {
+	return nil
+}
 func (m *mockQuotaRepoForHealth) Ping(ctx context.Context) error {
 	return m.pingErr
 }

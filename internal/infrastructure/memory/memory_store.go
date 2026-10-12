@@ -318,6 +318,31 @@ func (m *MemoryStore) ListNotifications(ctx context.Context, limit int) ([]*enti
 	return copied, nil
 }
 
+func (m *MemoryStore) DeleteTenantData(ctx context.Context, serviceID, tenantID string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	// 1. テナント設定削除
+	delete(m.tenantConfigs, serviceID+"#"+tenantID)
+
+	// 2. テナントコストカウンター削除
+	tenantCostPrefix := serviceID + "#" + tenantID + "#"
+	for k := range m.tenantCosts {
+		if strings.HasPrefix(k, tenantCostPrefix) {
+			delete(m.tenantCosts, k)
+		}
+	}
+
+	// 3. テナント利用実績削除
+	for k := range m.usages {
+		if strings.HasPrefix(k, tenantCostPrefix) {
+			delete(m.usages, k)
+		}
+	}
+	return nil
+}
+
 func (m *MemoryStore) Ping(ctx context.Context) error {
 	return nil
 }
+

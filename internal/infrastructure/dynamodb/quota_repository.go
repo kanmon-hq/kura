@@ -572,6 +572,52 @@ func (r *dynamodbQuotaRepository) ListNotifications(ctx context.Context, limit i
 	return results, nil
 }
 
+func (r *dynamodbQuotaRepository) DeleteTenantData(ctx context.Context, serviceID, tenantID string) error {
+	pk := entity.BuildPK(serviceID, tenantID)
+
+	input := &dynamodb.QueryInput{
+		TableName:              aws.String(r.tableName),
+		KeyConditionExpression: aws.String("pk = :pk"),
+		ExpressionAttributeValues: map[string]types.AttributeValue{
+			":pk": &types.AttributeValueMemberS{Value: pk},
+		},
+	}
+
+	for {
+		out, err := r.client.Query(ctx, input)
+		if err != nil {
+			log.Printf("[WARN] DynamoDB Query error during DeleteTenantData, fallback to memory: %v", err)
+			return r.fallback.DeleteTenantData(ctx, serviceID, tenantID)
+		}
+
+		for _, item := range out.Items {
+			skVal, ok := item["sk"].(*types.AttributeValueMemberS)
+			if !ok {
+				continue
+			}
+			_, delErr := r.client.DeleteItem(ctx, &dynamodb.DeleteItemInput{
+				TableName: aws.String(r.tableName),
+				Key: map[string]types.AttributeValue{
+					"pk": &types.AttributeValueMemberS{Value: pk},
+					"sk": skVal,
+				},
+			})
+			if delErr != nil {
+				log.Printf("[WARN] DynamoDB DeleteItem error during DeleteTenantData: %v", delErr)
+				return delErr
+			}
+		}
+
+		if out.LastEvaluatedKey == nil {
+			break
+		}
+		input.ExclusiveStartKey = out.LastEvaluatedKey
+	}
+
+	_ = r.fallback.DeleteTenantData(ctx, serviceID, tenantID)
+	return nil
+}
+
 func (r *dynamodbQuotaRepository) Ping(ctx context.Context) error {
 	_, err := r.client.DescribeTable(ctx, &dynamodb.DescribeTableInput{
 		TableName: aws.String(r.tableName),
@@ -1035,6 +1081,24 @@ func (m *memoryQuotaRepository) ResetCost(ctx context.Context, serviceID, tenant
 
 func (m *memoryQuotaRepository) RecordUsage(ctx context.Context, serviceID, tenantID, month, model string, promptTokens, completionTokens int64, cost float64, pricingVersion string) error {
 	return m.IncrementTenantUsage(ctx, serviceID, tenantID, month, model, promptTokens, completionTokens, cost)
+}
+
+func (m *memoryQuotaRepository) DeleteTenantData(ctx context.Context, serviceID, tenantID string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	// 1. テナント設定を削除
+	cfgKey := serviceID + ":" + tenantID
+	delete(m.tenantConfigs, cfgKey)
+
+	// 2. PK で始まる全利用実績を削除
+	prefix := entity.BuildPK(serviceID, tenantID) + ":"
+	for key := range m.tenantUsages {
+		if strings.HasPrefix(key, prefix) {
+			delete(m.tenantUsages, key)
+		}
+	}
+	return nil
 }
 
 func (m *memoryQuotaRepository) Ping(ctx context.Context) error {

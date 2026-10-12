@@ -669,3 +669,44 @@ func (s *FirestoreStore) ListNotifications(ctx context.Context, limit int) ([]*e
 	}
 	return list, nil
 }
+
+func (s *FirestoreStore) DeleteTenantData(ctx context.Context, serviceID, tenantID string) error {
+	// 1. テナント設定削除
+	configDocID := fmt.Sprintf("%s_%s", serviceID, tenantID)
+	_, _ = s.client.Collection(colTenantConfigs).Doc(configDocID).Delete(ctx)
+
+	// 2. 利用実績削除
+	usageIter := s.client.Collection(colTenantUsage).
+		Where("service_id", "==", serviceID).
+		Where("tenant_id", "==", tenantID).
+		Documents(ctx)
+	for {
+		doc, err := usageIter.Next()
+		if errors.Is(err, iterator.Done) {
+			break
+		}
+		if err != nil {
+			break
+		}
+		_, _ = doc.Ref.Delete(ctx)
+	}
+
+	// 3. コストカウンター削除
+	counterIter := s.client.Collection(colCostCounters).
+		Where("service_id", "==", serviceID).
+		Where("tenant_id", "==", tenantID).
+		Documents(ctx)
+	for {
+		doc, err := counterIter.Next()
+		if errors.Is(err, iterator.Done) {
+			break
+		}
+		if err != nil {
+			break
+		}
+		_, _ = doc.Ref.Delete(ctx)
+	}
+
+	return nil
+}
+

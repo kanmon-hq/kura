@@ -148,3 +148,43 @@ func (h *AdminHandler) ListNotifications(w http.ResponseWriter, r *http.Request)
 		"notifications": notifications,
 	})
 }
+
+// DeleteTenant はテナントの全データ（設定・利用実績・カウンター）を物理削除する (DELETE /v1/admin/services/{service_id}/tenants/{tenant_id})
+func (h *AdminHandler) DeleteTenant(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodDelete {
+		WriteError(w, entity.NewStandardError(http.StatusMethodNotAllowed, entity.ErrorTypeInvalidRequest, "Method not allowed", ""))
+		return
+	}
+
+	if !h.verifyAdminAuth(r) {
+		WriteError(w, entity.NewStandardError(http.StatusUnauthorized, entity.ErrorTypeUnauthorized, "Invalid or missing admin API key", "admin_unauthorized"))
+		return
+	}
+
+	serviceID := r.PathValue("service_id")
+	if serviceID == "" {
+		serviceID = r.URL.Query().Get("service_id")
+	}
+	tenantID := r.PathValue("tenant_id")
+	if tenantID == "" {
+		tenantID = r.URL.Query().Get("tenant_id")
+	}
+
+	if serviceID == "" || tenantID == "" {
+		WriteError(w, entity.NewStandardError(http.StatusBadRequest, entity.ErrorTypeInvalidRequest, "service_id and tenant_id are required", ""))
+		return
+	}
+
+	if err := h.adminUseCase.DeleteTenant(r.Context(), serviceID, tenantID); err != nil {
+		WriteError(w, entity.NewStandardError(http.StatusInternalServerError, entity.ErrorTypeInternalError, err.Error(), ""))
+		return
+	}
+
+	WriteJSON(w, http.StatusOK, map[string]any{
+		"status":     "ok",
+		"message":    "Tenant data deleted successfully",
+		"service_id": serviceID,
+		"tenant_id":  tenantID,
+	})
+}
+

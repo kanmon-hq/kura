@@ -1,6 +1,7 @@
 package http
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -48,6 +49,7 @@ func TestSetupHumaAPI_DocsAndOpenAPI(t *testing.T) {
 		"/v1/admin/limits",
 		"/v1/admin/jobs/run",
 		"/v1/admin/notifications",
+		"/v1/admin/services/{service_id}/tenants/{tenant_id}",
 	}
 	for _, p := range expectedPaths {
 		if _, exists := paths[p]; !exists {
@@ -193,5 +195,59 @@ func TestSetupHumaAPI_HealthAndMetricsEndpoints(t *testing.T) {
 		})
 	}
 }
+
+func TestSetupHumaAPI_DeleteTenant(t *testing.T) {
+	mux := http.NewServeMux()
+	deletedTenant := ""
+	mockAdmin := &mockAdminUseCase{
+		deleteTenantFn: func(ctx context.Context, serviceID, tenantID string) error {
+			deletedTenant = serviceID + "/" + tenantID
+			return nil
+		},
+	}
+	adminHandler := NewAdminHandler(mockAdmin, nil, "admin-secret-key")
+	authMW := NewAuthMiddleware(nil, GatewayAuthConfig{
+		SharedSecret: "gw-secret-val",
+	})
+
+	SetupHumaAPI(mux, nil, authMW, adminHandler, "", "")
+
+	// 1. 管理者キーで削除
+	reqAdmin := httptest.NewRequest(http.MethodDelete, "/v1/admin/services/svc-alpha/tenants/tenant-bravo", nil)
+	reqAdmin.Header.Set("Authorization", "Bearer admin-secret-key")
+	recAdmin := httptest.NewRecorder()
+	mux.ServeHTTP(recAdmin, reqAdmin)
+
+	if recAdmin.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK with admin key, got %d (body: %s)", recAdmin.Code, recAdmin.Body.String())
+	}
+	if deletedTenant != "svc-alpha/tenant-bravo" {
+		t.Errorf("expected deleted tenant svc-alpha/tenant-bravo, got %s", deletedTenant)
+	}
+
+	// 2. GatewaySecret で削除 (C-4 連携用)
+	deletedTenant = ""
+	reqGW := httptest.NewRequest(http.MethodDelete, "/v1/admin/services/svc-gamma/tenants/tenant-delta", nil)
+	reqGW.Header.Set("X-Gateway-Secret", "gw-secret-val")
+	recGW := httptest.NewRecorder()
+	mux.ServeHTTP(recGW, reqGW)
+
+	if recGW.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK with gateway secret, got %d (body: %s)", recGW.Code, recGW.Body.String())
+	}
+	if deletedTenant != "svc-gamma/tenant-delta" {
+		t.Errorf("expected deleted tenant svc-gamma/tenant-delta, got %s", deletedTenant)
+	}
+
+	// 3. 認証なしは 401
+	reqNoAuth := httptest.NewRequest(http.MethodDelete, "/v1/admin/services/svc-alpha/tenants/tenant-bravo", nil)
+	recNoAuth := httptest.NewRecorder()
+	mux.ServeHTTP(recNoAuth, reqNoAuth)
+
+	if recNoAuth.Code != http.StatusUnauthorized {
+		t.Errorf("expected 401 Unauthorized without credentials, got %d", recNoAuth.Code)
+	}
+}
+
 
 

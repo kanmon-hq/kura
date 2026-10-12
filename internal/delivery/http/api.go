@@ -145,6 +145,25 @@ type AdminListNotificationsOutput struct {
 	}
 }
 
+// AdminDeleteTenantInput はテナントデータ物理削除入力型
+type AdminDeleteTenantInput struct {
+	Authorization string `header:"Authorization" doc:"管理者用マスター API キー (Bearer 形式)" example:"Bearer sk-admin-master-key"`
+	GatewaySecret string `header:"X-Gateway-Secret" doc:"ゲートウェイ共有シークレット (GATEWAY_SHARED_SECRET)" example:"gw_secret_abcdef1234567890abcdef1234567890"`
+	ServiceID     string `path:"service_id" doc:"サービス識別子" required:"true" example:"payment-service"`
+	TenantID      string `path:"tenant_id" doc:"削除対象テナント識別子" required:"true" example:"tenant-corp-a"`
+}
+
+// AdminDeleteTenantOutput はテナントデータ物理削除出力型
+type AdminDeleteTenantOutput struct {
+	Body struct {
+		Status    string `json:"status" example:"ok" doc:"実行結果ステータス"`
+		Message   string `json:"message" example:"Tenant data deleted successfully" doc:"完了メッセージ"`
+		ServiceID string `json:"service_id" example:"payment-service" doc:"対象サービス識別子"`
+		TenantID  string `json:"tenant_id" example:"tenant-corp-a" doc:"対象テナント識別子"`
+	} `doc:"テナント削除結果"`
+}
+
+
 // verifyAdmin は管理者キーの適合性を検証する
 func verifyAdmin(adminHandler *AdminHandler, authHeader string) bool {
 	if adminHandler == nil {
@@ -511,6 +530,42 @@ func SetupHumaAPI(
 		return out, nil
 	})
 
+	// 11. DELETE /v1/admin/services/{service_id}/tenants/{tenant_id}
+	huma.Register(api, huma.Operation{
+		OperationID: "delete-tenant-data",
+		Method:      http.MethodDelete,
+		Path:        "/v1/admin/services/{service_id}/tenants/{tenant_id}",
+		Summary:     "テナント全データの物理削除",
+		Description: "テナント解約時などに、指定された service_id および tenant_id に紐づく全設定・月次利用実績・カウンターデータを物理削除する。冪等性を持ち、存在しない場合も成功を返す。",
+		Tags:        []string{"管理者向け API (Admin)"},
+		Security: []map[string][]string{
+			{"AdminAuth": {}},
+			{"GatewayAuth": {}},
+		},
+	}, func(ctx context.Context, input *AdminDeleteTenantInput) (*AdminDeleteTenantOutput, error) {
+		isAdmin := verifyAdmin(adminHandler, input.Authorization)
+		isGateway := false
+		if authMiddleware != nil {
+			isGateway = VerifyGatewaySecret(input.GatewaySecret, authMiddleware.GatewayAuthConfig().SharedSecret, authMiddleware.GatewayAuthConfig().SharedSecretPrevious)
+		}
+		if !isAdmin && !isGateway {
+			return nil, huma.Error401Unauthorized("Invalid or missing admin API key or gateway secret")
+		}
+		if adminHandler == nil || adminHandler.UseCase() == nil {
+			return nil, huma.Error500InternalServerError("Admin usecase not configured")
+		}
+
+		if err := adminHandler.UseCase().DeleteTenant(ctx, input.ServiceID, input.TenantID); err != nil {
+			return nil, huma.Error500InternalServerError("Failed to delete tenant: " + err.Error())
+		}
+
+		out := &AdminDeleteTenantOutput{}
+		out.Body.Status = "ok"
+		out.Body.Message = "Tenant data deleted successfully"
+		out.Body.ServiceID = input.ServiceID
+		out.Body.TenantID = input.TenantID
+		return out, nil
+	})
 
 	// 全エンドポイントの OpenAPI 定義に共通ステータスコードを注入
 	errorSchema := &huma.Schema{

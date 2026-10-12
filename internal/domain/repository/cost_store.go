@@ -32,6 +32,9 @@ type CostStore interface {
 	// GetTenantConfig はテナント個別の永続設定 (Master レコード) を取得する
 	GetTenantConfig(ctx context.Context, serviceID, tenantID string) (*entity.TenantConfig, error)
 
+	// DeleteTenantData は指定テナントの全設定・利用カウンターデータを物理削除する (解約時クリーンアップ用)
+	DeleteTenantData(ctx context.Context, serviceID, tenantID string) error
+
 	// Ping はストアへの疎通健全性を確認する
 	Ping(ctx context.Context) error
 }

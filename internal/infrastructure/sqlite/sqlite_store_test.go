@@ -258,3 +258,54 @@ func TestSQLiteStore_Notifications(t *testing.T) {
 		t.Errorf("unexpected notifications: %+v", list)
 	}
 }
+
+func TestSQLiteStore_DeleteTenantData(t *testing.T) {
+	store, cleanup := createTestSQLiteStore(t)
+	defer cleanup()
+
+	ctx := context.Background()
+	svcID := "svc-del"
+	tenantID := "tenant-del"
+	month := "2026-09"
+
+	// 1. テナント設定と利用実績・カウンターを作成
+	if err := store.SetTenantLimit(ctx, svcID, tenantID, 50.0, "capped"); err != nil {
+		t.Fatalf("failed to set tenant limit: %v", err)
+	}
+	if err := store.IncrementCost(ctx, svcID, tenantID, month, 100, 100, 0.05); err != nil {
+		t.Fatalf("failed to increment cost: %v", err)
+	}
+	if err := store.RecordUsage(ctx, svcID, tenantID, month, "test-model", 100, 100, 0.05, "v1"); err != nil {
+		t.Fatalf("failed to record usage: %v", err)
+	}
+
+	// 存在確認
+	cfg, err := store.GetTenantConfig(ctx, svcID, tenantID)
+	if err != nil || cfg == nil {
+		t.Fatalf("expected tenant config to exist, got: %v", cfg)
+	}
+	cost, tokens, err := store.GetTenantCost(ctx, svcID, tenantID, month)
+	if err != nil || tokens == 0 {
+		t.Fatalf("expected tenant cost/tokens to exist, got cost=%f, tokens=%d", cost, tokens)
+	}
+
+	// 2. 物理削除実行
+	if err := store.DeleteTenantData(ctx, svcID, tenantID); err != nil {
+		t.Fatalf("failed to delete tenant data: %v", err)
+	}
+
+	// 3. 削除後確認
+	cfgAfter, err := store.GetTenantConfig(ctx, svcID, tenantID)
+	if err != nil || cfgAfter != nil {
+		t.Errorf("expected tenant config to be nil after deletion, got: %v", cfgAfter)
+	}
+	costAfter, tokensAfter, err := store.GetTenantCost(ctx, svcID, tenantID, month)
+	if err != nil || costAfter != 0 || tokensAfter != 0 {
+		t.Errorf("expected zero cost/tokens after deletion, got cost=%f, tokens=%d", costAfter, tokensAfter)
+	}
+	usageAfter, err := store.GetTenantUsage(ctx, svcID, tenantID, month)
+	if err != nil || usageAfter != nil {
+		t.Errorf("expected tenant usage to be nil after deletion, got: %v", usageAfter)
+	}
+}
+

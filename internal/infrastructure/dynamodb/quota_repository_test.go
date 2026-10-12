@@ -369,4 +369,17 @@ func TestDynamoDBQuotaRepository_AllMethods(t *testing.T) {
 	}
 
 	_ = repo.Ping(ctx)
+
+	// DeleteTenantData
+	if err := repo.DeleteTenantData(ctx, "svc-wrap", "t-wrap"); err != nil {
+		t.Fatalf("failed to delete tenant data: %v", err)
+	}
+	delCfg, _ := repo.GetTenantConfig(ctx, "svc-wrap", "t-wrap")
+	if delCfg != nil {
+		t.Errorf("expected tenant config to be deleted, got %v", delCfg)
+	}
+	delCost, delTokens, _ := repo.GetTenantCost(ctx, "svc-wrap", "t-wrap", "2026-09")
+	if delCost != 0 || delTokens != 0 {
+		t.Errorf("expected zero cost and tokens after delete, got cost=%f, tokens=%d", delCost, delTokens)
+	}
 }
