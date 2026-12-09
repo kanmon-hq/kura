@@ -29,13 +29,16 @@ type UsageSummary struct {
 	ServiceCostLimitUSD float64  `json:"service_cost_limit_usd" example:"100.0" doc:"サービス月次予算上限 (USD)"`
 	ServiceTotalCostUSD float64  `json:"service_total_cost_usd" example:"15.24" doc:"サービス当月消費累計 (USD)"`
 	ServiceRemainingUSD float64  `json:"service_remaining_cost_usd" example:"84.76" doc:"サービス残り予算枠 (USD、上限なし時は -1)"`
-	TenantCostLimitUSD  float64  `json:"tenant_cost_limit_usd,omitempty" example:"50.0" doc:"テナント月次予算上限 (USD、未設定時は 0)"`
-	TenantRemainingUSD  float64  `json:"tenant_remaining_cost_usd,omitempty" example:"35.0" doc:"テナント残り予算枠 (USD、上限未設定時は -1)"`
-	TotalTokens         int64    `json:"total_tokens" example:"152400" doc:"当月累計トークン消費量"`
-	PromptTokens        int64    `json:"prompt_tokens" example:"80000" doc:"当月入力トークン消費量"`
-	CompletionTokens    int64    `json:"completion_tokens" example:"72400" doc:"当月出力トークン消費量"`
-	AllowedModels       []string `json:"allowed_models,omitempty" example:"[\"gpt-4o\",\"gpt-4o-mini\"]" doc:"許可されているモデル一覧"`
-	IsQuotaExceeded     bool     `json:"is_quota_exceeded" doc:"予算上限を超過してブロック状態か否か"`
+	TenantCostLimitUSD  float64                `json:"tenant_cost_limit_usd,omitempty" example:"50.0" doc:"テナント月次予算上限 (USD、未設定時は 0)"`
+	TenantTotalCostUSD  float64                `json:"tenant_total_cost_usd,omitempty" example:"15.0" doc:"テナント当月消費累計 (USD)"`
+	TenantRemainingUSD  float64                `json:"tenant_remaining_cost_usd,omitempty" example:"35.0" doc:"テナント残り予算枠 (USD、上限未設定時は -1)"`
+	TenantBillingType   string                 `json:"tenant_billing_type,omitempty" example:"pay_as_you_go" doc:"テナント個別の課金タイプ (capped / payg / pay_as_you_go)"`
+	TotalTokens         int64                  `json:"total_tokens" example:"152400" doc:"当月累計トークン消費量"`
+	PromptTokens        int64                  `json:"prompt_tokens" example:"80000" doc:"当月入力トークン消費量"`
+	CompletionTokens    int64                  `json:"completion_tokens" example:"72400" doc:"当月出力トークン消費量"`
+	Models              map[string]*ModelUsage `json:"models,omitempty" doc:"モデル別の当月トークン・コスト消費内訳"`
+	AllowedModels       []string               `json:"allowed_models,omitempty" example:"[\"gpt-4o\",\"gpt-4o-mini\"]" doc:"許可されているモデル一覧"`
+	IsQuotaExceeded     bool                   `json:"is_quota_exceeded" doc:"予算上限を超過してブロック状態か否か"`
 }
 
 // KeyUsageSummary は互換性のためのエイリアス

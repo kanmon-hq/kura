@@ -290,13 +290,20 @@ func (u *authUseCase) GetKeyUsageSummary(ctx context.Context, tenantCtx *entity.
 		billingType = string(svcConfig.EffectiveBillingType())
 	}
 
-	// 2. テナント個別の詳細内訳 (モデル別) を取得
+	// 2. テナント個別の設定・消費実績・モデル別内訳を取得
 	var tenantCostLimit float64
+	var tenantTotalCost float64
+	var tenantBillingType string
 	var tenantRemaining float64 = -1
+	var models map[string]*entity.ModelUsage
 	if tenantCtx.TenantID != "" {
+		tCost, tTokens, _ := u.costStore.GetTenantCost(ctx, tenantCtx.ServiceID, tenantCtx.TenantID, currentMonth)
+		tenantTotalCost = tCost
+		totalTokens = tTokens
+
 		if tCfg, _ := u.costStore.GetTenantConfig(ctx, tenantCtx.ServiceID, tenantCtx.TenantID); tCfg != nil {
 			tenantCostLimit = tCfg.CostLimit
-			tCost, _, _ := u.costStore.GetTenantCost(ctx, tenantCtx.ServiceID, tenantCtx.TenantID, currentMonth)
+			tenantBillingType = string(tCfg.EffectiveBillingType())
 			if tenantCostLimit > 0 {
 				tenantRemaining = tenantCostLimit - tCost
 				if tenantRemaining < 0 {
@@ -310,6 +317,19 @@ func (u *authUseCase) GetKeyUsageSummary(ctx context.Context, tenantCtx *entity.
 			for _, mu := range usage.Models {
 				promptTokens += mu.PromptTokens
 				completionTokens += mu.CompletionTokens
+			}
+			if len(usage.Models) > 0 {
+				models = usage.Models
+			}
+			if totalTokens == 0 {
+				if usage.TotalTokens > 0 {
+					totalTokens = usage.TotalTokens
+				} else if promptTokens+completionTokens > 0 {
+					totalTokens = promptTokens + completionTokens
+				}
+			}
+			if tenantTotalCost == 0 && usage.TotalCost > 0 {
+				tenantTotalCost = usage.TotalCost
 			}
 		}
 	}
@@ -334,10 +354,13 @@ func (u *authUseCase) GetKeyUsageSummary(ctx context.Context, tenantCtx *entity.
 		ServiceTotalCostUSD: serviceTotalCost,
 		ServiceRemainingUSD: serviceRemaining,
 		TenantCostLimitUSD:  tenantCostLimit,
+		TenantTotalCostUSD:  tenantTotalCost,
 		TenantRemainingUSD:  tenantRemaining,
+		TenantBillingType:   tenantBillingType,
 		TotalTokens:         totalTokens,
 		PromptTokens:        promptTokens,
 		CompletionTokens:    completionTokens,
+		Models:              models,
 		AllowedModels:       tenantCtx.AllowedModels,
 		IsQuotaExceeded:     isExceeded,
 	}, nil

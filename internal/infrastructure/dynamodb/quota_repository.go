@@ -19,8 +19,19 @@ import (
 	"github.com/kanmon-hq/kura/internal/domain/repository"
 )
 
+type dynamoClientAPI interface {
+	GetItem(ctx context.Context, params *dynamodb.GetItemInput, optFns ...func(*dynamodb.Options)) (*dynamodb.GetItemOutput, error)
+	PutItem(ctx context.Context, params *dynamodb.PutItemInput, optFns ...func(*dynamodb.Options)) (*dynamodb.PutItemOutput, error)
+	UpdateItem(ctx context.Context, params *dynamodb.UpdateItemInput, optFns ...func(*dynamodb.Options)) (*dynamodb.UpdateItemOutput, error)
+	DeleteItem(ctx context.Context, params *dynamodb.DeleteItemInput, optFns ...func(*dynamodb.Options)) (*dynamodb.DeleteItemOutput, error)
+	Query(ctx context.Context, params *dynamodb.QueryInput, optFns ...func(*dynamodb.Options)) (*dynamodb.QueryOutput, error)
+	Scan(ctx context.Context, params *dynamodb.ScanInput, optFns ...func(*dynamodb.Options)) (*dynamodb.ScanOutput, error)
+	BatchGetItem(ctx context.Context, params *dynamodb.BatchGetItemInput, optFns ...func(*dynamodb.Options)) (*dynamodb.BatchGetItemOutput, error)
+	DescribeTable(ctx context.Context, params *dynamodb.DescribeTableInput, optFns ...func(*dynamodb.Options)) (*dynamodb.DescribeTableOutput, error)
+}
+
 type dynamodbQuotaRepository struct {
-	client    *dynamodb.Client
+	client    dynamoClientAPI
 	tableName string
 	fallback  *memoryQuotaRepository
 }
@@ -161,13 +172,14 @@ func (r *dynamodbQuotaRepository) IncrementTenantUsage(
 	}
 
 	// 2. モデル別内訳の安全なアトミック加算
+	var modelErr error
 	if cleanModel != "" && cleanModel != "total" {
-		r.updateModelUsage(ctx, pk, sk, cleanModel, promptTokens, completionTokens, totalTokens, cost)
+		modelErr = r.updateModelUsage(ctx, pk, sk, cleanModel, promptTokens, completionTokens, totalTokens, cost)
 	}
 
 	// フォールバックインメモリにも同期反映
 	_ = r.fallback.IncrementTenantUsage(ctx, serviceID, tenantID, month, model, promptTokens, completionTokens, cost)
-	return nil
+	return modelErr
 }
 
 func (r *dynamodbQuotaRepository) updateModelUsage(
@@ -175,7 +187,7 @@ func (r *dynamodbQuotaRepository) updateModelUsage(
 	pk, sk, cleanModel string,
 	promptTokens, completionTokens, totalTokens int64,
 	cost float64,
-) {
+) error {
 	// モデル個別オブジェクトが未初期化の場合はゼロ値で初期化
 	initInput := &dynamodb.UpdateItemInput{
 		TableName: aws.String(r.tableName),
@@ -198,7 +210,10 @@ func (r *dynamodbQuotaRepository) updateModelUsage(
 			},
 		},
 	}
-	_, _ = r.client.UpdateItem(ctx, initInput)
+	if _, err := r.client.UpdateItem(ctx, initInput); err != nil {
+		log.Printf("[WARN] DynamoDB updateModelUsage init error (pk=%s, model=%s): %v", pk, cleanModel, err)
+		return fmt.Errorf("failed to initialize model usage in dynamodb: %w", err)
+	}
 
 	// モデル別数値をアトミック加算
 	addInput := &dynamodb.UpdateItemInput{
@@ -218,7 +233,11 @@ func (r *dynamodbQuotaRepository) updateModelUsage(
 			":cost":    &types.AttributeValueMemberN{Value: strconv.FormatFloat(cost, 'f', -1, 64)},
 		},
 	}
-	_, _ = r.client.UpdateItem(ctx, addInput)
+	if _, err := r.client.UpdateItem(ctx, addInput); err != nil {
+		log.Printf("[WARN] DynamoDB updateModelUsage increment error (pk=%s, model=%s): %v", pk, cleanModel, err)
+		return fmt.Errorf("failed to increment model usage in dynamodb: %w", err)
+	}
+	return nil
 }
 
 func (r *dynamodbQuotaRepository) GetServiceConfigs(ctx context.Context, serviceIDs []string) (map[string]*entity.ServiceConfig, error) {
@@ -742,6 +761,56 @@ func (r *dynamodbQuotaRepository) DeleteServiceData(ctx context.Context, service
 			"sk": &types.AttributeValueMemberS{Value: entity.BuildServicesCatalogSK(serviceID)},
 		},
 	})
+
+	// 2.5 配下のテナントカタログおよびテナント設定マスターを削除
+	tenantsCatPK := entity.BuildTenantsCatalogPK(serviceID)
+	tenantsCatInput := &dynamodb.QueryInput{
+		TableName:              aws.String(r.tableName),
+		KeyConditionExpression: aws.String("pk = :pk"),
+		ExpressionAttributeValues: map[string]types.AttributeValue{
+			":pk": &types.AttributeValueMemberS{Value: tenantsCatPK},
+		},
+	}
+	for {
+		catOut, catErr := r.client.Query(ctx, tenantsCatInput)
+		if catErr != nil {
+			log.Printf("[WARN] DynamoDB Query tenants catalog error during DeleteServiceData: %v", catErr)
+			break
+		}
+		for _, item := range catOut.Items {
+			skVal, ok := item["sk"].(*types.AttributeValueMemberS)
+			if !ok {
+				continue
+			}
+			_, _ = r.client.DeleteItem(ctx, &dynamodb.DeleteItemInput{
+				TableName: aws.String(r.tableName),
+				Key: map[string]types.AttributeValue{
+					"pk": &types.AttributeValueMemberS{Value: tenantsCatPK},
+					"sk": skVal,
+				},
+			})
+
+			tenantID := ""
+			if tidAttr, hasTID := item["tenant_id"].(*types.AttributeValueMemberS); hasTID {
+				tenantID = tidAttr.Value
+			} else if strings.HasPrefix(skVal.Value, "TENANT#") {
+				tenantID = strings.TrimPrefix(skVal.Value, "TENANT#")
+			}
+			if tenantID != "" {
+				_, _ = r.client.DeleteItem(ctx, &dynamodb.DeleteItemInput{
+					TableName: aws.String(r.tableName),
+					Key: map[string]types.AttributeValue{
+						"pk": &types.AttributeValueMemberS{Value: entity.BuildTenantMetadataPK(serviceID, tenantID)},
+						"sk": &types.AttributeValueMemberS{Value: entity.BuildTenantMetadataSK()},
+					},
+				})
+			}
+		}
+		if catOut.LastEvaluatedKey == nil {
+			break
+		}
+		tenantsCatInput.ExclusiveStartKey = catOut.LastEvaluatedKey
+	}
 
 	// 3. GSI_ServiceUsage から配下の月次利用実績をクエリして削除
 	gsiInput := &dynamodb.QueryInput{

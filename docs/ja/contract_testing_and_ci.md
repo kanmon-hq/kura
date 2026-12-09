@@ -62,7 +62,7 @@ docker compose down -v
 
 ## 3. GitHub Actions CI パイプライン
 
-CI ワークフロー（[`.github/workflows/test.yml`](file:///d:/Sources/kura/.github/workflows/test.yml)）は `main` への push および pull request で自動実行される：
+CI ワークフロー（[`.github/workflows/test.yml`](../../.github/workflows/test.yml)）は `main` への push および pull request で自動実行される：
 
 1. **`test`**: 静的解析（`go vet`）、単体テスト、および Tier 1 インメモリ契約テスト（`-race` およびカバレッジ計測付き）。
 2. **`e2e-compose-contract`**: Docker Compose コンテナを起動し、`/readyz` ヘルスチェック通過を確認後、Tier 2 E2E 契約テストを実行。

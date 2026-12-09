@@ -2,8 +2,14 @@ package dynamodb
 
 import (
 	"context"
+	"errors"
+	"strings"
 	"sync"
 	"testing"
+
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
+	"github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
 	"github.com/kanmon-hq/kura/internal/domain/entity"
 )
 
@@ -452,6 +458,187 @@ func TestMemoryQuotaRepository_ConcurrencyIntegrity(t *testing.T) {
 	}
 	if modelUsage.TotalTokens != expectedTokens {
 		t.Errorf("expected model TotalTokens = %d, got %d", expectedTokens, modelUsage.TotalTokens)
+	}
+}
+
+type mockDynamoClient struct {
+	updateInputs []*dynamodb.UpdateItemInput
+	deleteInputs []*dynamodb.DeleteItemInput
+	queryInputs  []*dynamodb.QueryInput
+	updateErrAt  int // 1-indexed call that returns an error (0 = never)
+	queryHandler func(params *dynamodb.QueryInput) (*dynamodb.QueryOutput, error)
+}
+
+func (m *mockDynamoClient) GetItem(ctx context.Context, params *dynamodb.GetItemInput, optFns ...func(*dynamodb.Options)) (*dynamodb.GetItemOutput, error) {
+	return &dynamodb.GetItemOutput{}, nil
+}
+
+func (m *mockDynamoClient) PutItem(ctx context.Context, params *dynamodb.PutItemInput, optFns ...func(*dynamodb.Options)) (*dynamodb.PutItemOutput, error) {
+	return &dynamodb.PutItemOutput{}, nil
+}
+
+func (m *mockDynamoClient) UpdateItem(ctx context.Context, params *dynamodb.UpdateItemInput, optFns ...func(*dynamodb.Options)) (*dynamodb.UpdateItemOutput, error) {
+	m.updateInputs = append(m.updateInputs, params)
+	if m.updateErrAt > 0 && len(m.updateInputs) == m.updateErrAt {
+		return nil, errors.New("mock update error")
+	}
+	return &dynamodb.UpdateItemOutput{}, nil
+}
+
+func (m *mockDynamoClient) DeleteItem(ctx context.Context, params *dynamodb.DeleteItemInput, optFns ...func(*dynamodb.Options)) (*dynamodb.DeleteItemOutput, error) {
+	m.deleteInputs = append(m.deleteInputs, params)
+	return &dynamodb.DeleteItemOutput{}, nil
+}
+
+func (m *mockDynamoClient) Query(ctx context.Context, params *dynamodb.QueryInput, optFns ...func(*dynamodb.Options)) (*dynamodb.QueryOutput, error) {
+	m.queryInputs = append(m.queryInputs, params)
+	if m.queryHandler != nil {
+		return m.queryHandler(params)
+	}
+	return &dynamodb.QueryOutput{}, nil
+}
+
+func (m *mockDynamoClient) Scan(ctx context.Context, params *dynamodb.ScanInput, optFns ...func(*dynamodb.Options)) (*dynamodb.ScanOutput, error) {
+	return &dynamodb.ScanOutput{}, nil
+}
+
+func (m *mockDynamoClient) BatchGetItem(ctx context.Context, params *dynamodb.BatchGetItemInput, optFns ...func(*dynamodb.Options)) (*dynamodb.BatchGetItemOutput, error) {
+	return &dynamodb.BatchGetItemOutput{}, nil
+}
+
+func (m *mockDynamoClient) DescribeTable(ctx context.Context, params *dynamodb.DescribeTableInput, optFns ...func(*dynamodb.Options)) (*dynamodb.DescribeTableOutput, error) {
+	return &dynamodb.DescribeTableOutput{}, nil
+}
+
+func TestDynamoDBQuotaRepository_IncrementTenantUsage_Atomic(t *testing.T) {
+	ctx := context.Background()
+	mockClient := &mockDynamoClient{}
+	repo := &dynamodbQuotaRepository{
+		client:    mockClient,
+		tableName: "kura-test-table",
+		fallback:  newMemoryQuotaRepository(100000),
+	}
+
+	err := repo.IncrementTenantUsage(ctx, "svc-1", "tenant-1", "2026-10", "gpt-4o.mini", 100, 50, 0.015)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	if len(mockClient.updateInputs) != 3 {
+		t.Fatalf("expected 3 UpdateItem calls (top-level + model init + model add), got %d", len(mockClient.updateInputs))
+	}
+
+	topExpr := aws.ToString(mockClient.updateInputs[0].UpdateExpression)
+	if !strings.Contains(topExpr, "ADD total_tokens :tokens, total_cost :cost") {
+		t.Errorf("expected atomic ADD expression on top-level update, got: %s", topExpr)
+	}
+
+	initExpr := aws.ToString(mockClient.updateInputs[1].UpdateExpression)
+	if !strings.Contains(initExpr, "if_not_exists(models.#model, :emptyModel)") {
+		t.Errorf("expected model init if_not_exists expression, got: %s", initExpr)
+	}
+	if got := mockClient.updateInputs[1].ExpressionAttributeNames["#model"]; got != "gpt-4o_mini" {
+		t.Errorf("expected sanitized model name gpt-4o_mini, got: %s", got)
+	}
+
+	addExpr := aws.ToString(mockClient.updateInputs[2].UpdateExpression)
+	if !strings.Contains(addExpr, "models.#model.total_tokens = models.#model.total_tokens + :tTokens") {
+		t.Errorf("expected atomic model increment expression, got: %s", addExpr)
+	}
+
+	// updateModelUsage 失敗時にエラーが握り潰されず返却されることを検証
+	mockErrClient := &mockDynamoClient{updateErrAt: 3}
+	errRepo := &dynamodbQuotaRepository{
+		client:    mockErrClient,
+		tableName: "kura-test-table",
+		fallback:  newMemoryQuotaRepository(100000),
+	}
+	if err := errRepo.IncrementTenantUsage(ctx, "svc-1", "tenant-1", "2026-10", "gpt-4o", 10, 20, 0.001); err == nil {
+		t.Errorf("expected error when updateModelUsage increment fails, got nil")
+	}
+}
+
+func TestDynamoDBQuotaRepository_ResetCost_Atomic(t *testing.T) {
+	ctx := context.Background()
+	mockClient := &mockDynamoClient{}
+	repo := &dynamodbQuotaRepository{
+		client:    mockClient,
+		tableName: "kura-test-table",
+		fallback:  newMemoryQuotaRepository(100000),
+	}
+
+	if err := repo.ResetCost(ctx, "svc-1", "tenant-1", "2026-10", 1.25, 500); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(mockClient.updateInputs) != 1 {
+		t.Fatalf("expected 1 UpdateItem call, got %d", len(mockClient.updateInputs))
+	}
+	expr := aws.ToString(mockClient.updateInputs[0].UpdateExpression)
+	if !strings.Contains(expr, "SET total_cost = :cost, total_tokens = :tokens") {
+		t.Errorf("expected atomic SET expression in ResetCost, got: %s", expr)
+	}
+}
+
+func TestDynamoDBQuotaRepository_DeleteServiceData_DeletesCatalogAndTenantMetadata(t *testing.T) {
+	ctx := context.Background()
+	serviceID := "svc-cleanup"
+	tenantsCatPK := entity.BuildTenantsCatalogPK(serviceID)
+
+	mockClient := &mockDynamoClient{
+		queryHandler: func(params *dynamodb.QueryInput) (*dynamodb.QueryOutput, error) {
+			if aws.ToString(params.IndexName) == GSIServiceUsage {
+				return &dynamodb.QueryOutput{
+					Items: []map[string]types.AttributeValue{
+						{
+							"pk": &types.AttributeValueMemberS{Value: entity.BuildPK(serviceID, "tenant-a")},
+							"sk": &types.AttributeValueMemberS{Value: entity.BuildSK("2026-10")},
+						},
+					},
+				}, nil
+			}
+			if pkAttr, ok := params.ExpressionAttributeValues[":pk"].(*types.AttributeValueMemberS); ok && pkAttr.Value == tenantsCatPK {
+				return &dynamodb.QueryOutput{
+					Items: []map[string]types.AttributeValue{
+						{
+							"pk":        &types.AttributeValueMemberS{Value: tenantsCatPK},
+							"sk":        &types.AttributeValueMemberS{Value: entity.BuildTenantsCatalogSK("tenant-a")},
+							"tenant_id": &types.AttributeValueMemberS{Value: "tenant-a"},
+						},
+					},
+				}, nil
+			}
+			return &dynamodb.QueryOutput{}, nil
+		},
+	}
+
+	repo := &dynamodbQuotaRepository{
+		client:    mockClient,
+		tableName: "kura-test-table",
+		fallback:  newMemoryQuotaRepository(100000),
+	}
+
+	if err := repo.DeleteServiceData(ctx, serviceID); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	deletedKeys := make(map[string]bool)
+	for _, del := range mockClient.deleteInputs {
+		pk := del.Key["pk"].(*types.AttributeValueMemberS).Value
+		sk := del.Key["sk"].(*types.AttributeValueMemberS).Value
+		deletedKeys[pk+"|"+sk] = true
+	}
+
+	expectedKeys := []string{
+		entity.BuildServiceMetadataPK(serviceID) + "|" + entity.BuildServiceMetadataSK(),
+		entity.BuildServicesCatalogPK() + "|" + entity.BuildServicesCatalogSK(serviceID),
+		tenantsCatPK + "|" + entity.BuildTenantsCatalogSK("tenant-a"),
+		entity.BuildTenantMetadataPK(serviceID, "tenant-a") + "|" + entity.BuildTenantMetadataSK(),
+		entity.BuildPK(serviceID, "tenant-a") + "|" + entity.BuildSK("2026-10"),
+	}
+	for _, k := range expectedKeys {
+		if !deletedKeys[k] {
+			t.Errorf("expected DeleteItem for key %q, but not found in deleted keys: %v", k, deletedKeys)
+		}
 	}
 }
 

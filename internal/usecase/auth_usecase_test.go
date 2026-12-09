@@ -482,7 +482,48 @@ func TestAuthUseCase_GetKeyUsageSummary(t *testing.T) {
 	if summaryTenant.TenantRemainingUSD != 15.0 {
 		t.Errorf("expected tenant remaining 15.0, got %f", summaryTenant.TenantRemainingUSD)
 	}
+	if summaryTenant.TenantTotalCostUSD != 5.0 {
+		t.Errorf("expected tenant total cost 5.0, got %f", summaryTenant.TenantTotalCostUSD)
+	}
+	if summaryTenant.TenantBillingType != "capped" {
+		t.Errorf("expected tenant billing type capped, got %s", summaryTenant.TenantBillingType)
+	}
+	if summaryTenant.TotalTokens != 1500 {
+		t.Errorf("expected tenant-scoped total tokens 1500 (not service 150000), got %d", summaryTenant.TotalTokens)
+	}
+	if len(summaryTenant.Models) != 1 || summaryTenant.Models["gpt-4o"] == nil {
+		t.Errorf("expected tenant models breakdown with gpt-4o, got %+v", summaryTenant.Models)
+	}
 	if summaryTenant.IsQuotaExceeded {
 		t.Errorf("expected not exceeded for tenant within limit")
+	}
+
+	// Case 4: PAYG Tenant under a Capped Service (must not inherit service capped limit/tokens)
+	repo.getTenantConfigFn = func(ctx context.Context, serviceID, tenantID string) (*entity.TenantConfig, error) {
+		if tenantID == "tenant-payg-under-capped" {
+			return &entity.TenantConfig{
+				ServiceID:   serviceID,
+				TenantID:    tenantID,
+				BillingType: "pay_as_you_go",
+				CostLimit:   0,
+			}, nil
+		}
+		return nil, nil
+	}
+	summaryPaygTenant, err := uc.GetKeyUsageSummary(context.Background(), &entity.TenantContext{
+		ServiceID: "service-capped",
+		TenantID:  "tenant-payg-under-capped",
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if summaryPaygTenant.TenantBillingType != "payg" {
+		t.Errorf("expected tenant billing type payg, got %s", summaryPaygTenant.TenantBillingType)
+	}
+	if summaryPaygTenant.TenantCostLimitUSD != 0 {
+		t.Errorf("expected tenant cost limit 0, got %f", summaryPaygTenant.TenantCostLimitUSD)
+	}
+	if summaryPaygTenant.TotalTokens != 0 {
+		t.Errorf("expected 0 tokens for unused tenant (not service 150000), got %d", summaryPaygTenant.TotalTokens)
 	}
 }

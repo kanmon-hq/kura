@@ -62,7 +62,7 @@ docker compose down -v
 
 ## 3. GitHub Actions CI Pipeline
 
-The CI workflow ([`.github/workflows/test.yml`](file:///d:/Sources/kura/.github/workflows/test.yml)) automatically runs on every push and pull request to `main`:
+The CI workflow ([`.github/workflows/test.yml`](../.github/workflows/test.yml)) automatically runs on every push and pull request to `main`:
 
 1. **`test`**: Static analysis (`go vet`), unit tests, and Tier 1 in-memory contract tests with race detection (`-race`) and coverage reporting.
 2. **`e2e-compose-contract`**: Spins up Docker Compose containers, waits for `/readyz` healthcheck pass, and executes Tier 2 E2E contract tests.
