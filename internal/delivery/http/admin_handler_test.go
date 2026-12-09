@@ -18,6 +18,22 @@ type mockAdminUseCase struct {
 	getMonthlyUsageFn   func(ctx context.Context, serviceID, month string) (*entity.ServiceMonthlyReport, error)
 	setTenantLimitFn    func(ctx context.Context, req *usecase.SetLimitRequest) error
 	listNotificationsFn func(ctx context.Context, limit int) ([]*entity.Notification, error)
+	deleteTenantFn      func(ctx context.Context, serviceID, tenantID string) error
+	deleteServiceFn     func(ctx context.Context, serviceID string) error
+}
+
+func (m *mockAdminUseCase) DeleteTenant(ctx context.Context, serviceID, tenantID string) error {
+	if m.deleteTenantFn != nil {
+		return m.deleteTenantFn(ctx, serviceID, tenantID)
+	}
+	return nil
+}
+
+func (m *mockAdminUseCase) DeleteService(ctx context.Context, serviceID string) error {
+	if m.deleteServiceFn != nil {
+		return m.deleteServiceFn(ctx, serviceID)
+	}
+	return nil
 }
 
 func (m *mockAdminUseCase) GetMonthlyUsage(ctx context.Context, serviceID, month string) (*entity.ServiceMonthlyReport, error) {
@@ -39,6 +55,18 @@ func (m *mockAdminUseCase) ListNotifications(ctx context.Context, limit int) ([]
 		return m.listNotificationsFn(ctx, limit)
 	}
 	return nil, nil
+}
+
+func (m *mockAdminUseCase) ListServices(ctx context.Context) ([]*entity.ServiceSummary, error) {
+	return []*entity.ServiceSummary{
+		{ServiceID: "test-svc", CostLimit: 100, BillingType: "capped"},
+	}, nil
+}
+
+func (m *mockAdminUseCase) ListTenants(ctx context.Context, serviceID string) ([]*entity.TenantSummary, error) {
+	return []*entity.TenantSummary{
+		{ServiceID: serviceID, TenantID: "test-tenant", CostLimit: 50, BillingType: "capped"},
+	}, nil
 }
 
 // mockBatchUseCase は BatchUseCase のモック
@@ -332,3 +360,195 @@ func TestAdminHandler_Getters(t *testing.T) {
 		t.Errorf("BatchUseCase() did not return expected batch usecase")
 	}
 }
+
+func TestAdminHandler_DeleteTenant(t *testing.T) {
+	mockAdmin := &mockAdminUseCase{
+		deleteTenantFn: func(ctx context.Context, serviceID, tenantID string) error {
+			if serviceID == "err-svc" {
+				return errors.New("db error")
+			}
+			return nil
+		},
+	}
+	h := NewAdminHandler(mockAdmin, nil, "secret123")
+
+	t.Run("success", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodDelete, "/v1/admin/services/my-svc/tenants/my-tenant", nil)
+		req.SetPathValue("service_id", "my-svc")
+		req.SetPathValue("tenant_id", "my-tenant")
+		req.Header.Set("Authorization", "Bearer secret123")
+		rec := httptest.NewRecorder()
+		h.DeleteTenant(rec, req)
+
+		if rec.Code != http.StatusOK {
+			t.Errorf("Expected 200 OK, got %d (body: %s)", rec.Code, rec.Body.String())
+		}
+		var resp map[string]any
+		_ = json.Unmarshal(rec.Body.Bytes(), &resp)
+		if resp["status"] != "ok" || resp["service_id"] != "my-svc" || resp["tenant_id"] != "my-tenant" {
+			t.Errorf("Unexpected response: %+v", resp)
+		}
+	})
+
+	t.Run("unauthorized", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodDelete, "/v1/admin/services/my-svc/tenants/my-tenant", nil)
+		rec := httptest.NewRecorder()
+		h.DeleteTenant(rec, req)
+
+		if rec.Code != http.StatusUnauthorized {
+			t.Errorf("Expected 401 Unauthorized, got %d", rec.Code)
+		}
+	})
+
+	t.Run("missing params", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodDelete, "/v1/admin/services//tenants/", nil)
+		req.Header.Set("Authorization", "Bearer secret123")
+		rec := httptest.NewRecorder()
+		h.DeleteTenant(rec, req)
+
+		if rec.Code != http.StatusBadRequest {
+			t.Errorf("Expected 400 Bad Request, got %d", rec.Code)
+		}
+	})
+
+	t.Run("usecase error", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodDelete, "/v1/admin/services/err-svc/tenants/err-tenant", nil)
+		req.SetPathValue("service_id", "err-svc")
+		req.SetPathValue("tenant_id", "err-tenant")
+		req.Header.Set("Authorization", "Bearer secret123")
+		rec := httptest.NewRecorder()
+		h.DeleteTenant(rec, req)
+
+		if rec.Code != http.StatusInternalServerError {
+			t.Errorf("Expected 500 Internal Server Error, got %d", rec.Code)
+		}
+	})
+}
+
+func TestAdminHandler_DeleteService(t *testing.T) {
+	mockAdmin := &mockAdminUseCase{
+		deleteServiceFn: func(ctx context.Context, serviceID string) error {
+			if serviceID == "err-svc" {
+				return errors.New("db error")
+			}
+			return nil
+		},
+	}
+	h := NewAdminHandler(mockAdmin, nil, "secret123")
+
+	t.Run("success", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodDelete, "/v1/admin/services/my-svc", nil)
+		req.SetPathValue("service_id", "my-svc")
+		req.Header.Set("Authorization", "Bearer secret123")
+		rec := httptest.NewRecorder()
+		h.DeleteService(rec, req)
+
+		if rec.Code != http.StatusOK {
+			t.Errorf("Expected 200 OK, got %d (body: %s)", rec.Code, rec.Body.String())
+		}
+		var resp map[string]any
+		_ = json.Unmarshal(rec.Body.Bytes(), &resp)
+		if resp["status"] != "ok" || resp["service_id"] != "my-svc" {
+			t.Errorf("Unexpected response: %+v", resp)
+		}
+	})
+
+	t.Run("unauthorized", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodDelete, "/v1/admin/services/my-svc", nil)
+		rec := httptest.NewRecorder()
+		h.DeleteService(rec, req)
+
+		if rec.Code != http.StatusUnauthorized {
+			t.Errorf("Expected 401 Unauthorized, got %d", rec.Code)
+		}
+	})
+
+	t.Run("missing service_id", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodDelete, "/v1/admin/services/", nil)
+		req.Header.Set("Authorization", "Bearer secret123")
+		rec := httptest.NewRecorder()
+		h.DeleteService(rec, req)
+
+		if rec.Code != http.StatusBadRequest {
+			t.Errorf("Expected 400 Bad Request, got %d", rec.Code)
+		}
+	})
+
+	t.Run("usecase error", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodDelete, "/v1/admin/services/err-svc", nil)
+		req.SetPathValue("service_id", "err-svc")
+		req.Header.Set("Authorization", "Bearer secret123")
+		rec := httptest.NewRecorder()
+		h.DeleteService(rec, req)
+
+		if rec.Code != http.StatusInternalServerError {
+			t.Errorf("Expected 500 Internal Server Error, got %d", rec.Code)
+		}
+	})
+}
+
+func TestAdminHandler_ListServices(t *testing.T) {
+	mockAdmin := &mockAdminUseCase{}
+	h := NewAdminHandler(mockAdmin, nil, "secret123")
+
+	t.Run("success", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodGet, "/v1/admin/services", nil)
+		req.Header.Set("Authorization", "Bearer secret123")
+		rec := httptest.NewRecorder()
+		h.ListServices(rec, req)
+
+		if rec.Code != http.StatusOK {
+			t.Fatalf("Expected 200 OK, got %d", rec.Code)
+		}
+		var resp map[string]any
+		_ = json.Unmarshal(rec.Body.Bytes(), &resp)
+		services, ok := resp["services"].([]any)
+		if !ok || len(services) != 1 {
+			t.Errorf("Unexpected services: %+v", resp)
+		}
+	})
+
+	t.Run("unauthorized", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodGet, "/v1/admin/services", nil)
+		rec := httptest.NewRecorder()
+		h.ListServices(rec, req)
+
+		if rec.Code != http.StatusUnauthorized {
+			t.Errorf("Expected 401 Unauthorized, got %d", rec.Code)
+		}
+	})
+}
+
+func TestAdminHandler_ListTenants(t *testing.T) {
+	mockAdmin := &mockAdminUseCase{}
+	h := NewAdminHandler(mockAdmin, nil, "secret123")
+
+	t.Run("success", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodGet, "/v1/admin/services/my-svc/tenants", nil)
+		req.SetPathValue("service_id", "my-svc")
+		req.Header.Set("Authorization", "Bearer secret123")
+		rec := httptest.NewRecorder()
+		h.ListTenants(rec, req)
+
+		if rec.Code != http.StatusOK {
+			t.Fatalf("Expected 200 OK, got %d", rec.Code)
+		}
+		var resp map[string]any
+		_ = json.Unmarshal(rec.Body.Bytes(), &resp)
+		if resp["service_id"] != "my-svc" {
+			t.Errorf("Unexpected service_id: %+v", resp)
+		}
+	})
+
+	t.Run("unauthorized", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodGet, "/v1/admin/services/my-svc/tenants", nil)
+		rec := httptest.NewRecorder()
+		h.ListTenants(rec, req)
+
+		if rec.Code != http.StatusUnauthorized {
+			t.Errorf("Expected 401 Unauthorized, got %d", rec.Code)
+		}
+	})
+}
+
+

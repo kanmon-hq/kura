@@ -14,7 +14,9 @@ RUN go mod download || true
 
 # ソースコードコピー & ビルド
 COPY . .
-RUN CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o /app/bin/server ./cmd/server
+ARG TARGETOS
+ARG TARGETARCH
+RUN CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH:-amd64} go build -trimpath -ldflags="-s -w" -o /app/bin/server ./cmd/server
 
 # ==========================================
 # 2. Runtime Stage (Minimal Alpine)
@@ -27,7 +29,10 @@ RUN apk add --no-cache ca-certificates tzdata
 RUN addgroup -S appgroup && adduser -S appuser -G appgroup
 
 WORKDIR /app
+RUN mkdir -p /data && chown -R appuser:appgroup /data /app
+
 COPY --from=builder /app/bin/server /app/server
+COPY --from=builder /app/pricing.json /app/pricing.json
 
 USER appuser
 

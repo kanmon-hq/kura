@@ -63,6 +63,63 @@ type ChatCompletionOutput struct {
 	Body                 entity.ChatCompletionResponse `doc:"チャット完了レスポンスまたは SSE ストリーム"`
 }
 
+// MessagesInput は Anthropic Messages API リクエスト型
+type MessagesInput struct {
+	GatewaySecret    string          `header:"X-Gateway-Secret" doc:"ゲートウェイ共有シークレット (GATEWAY_SHARED_SECRET)" example:"gw_secret_abcdef1234567890abcdef1234567890"`
+	ServiceID        string          `header:"X-Service-ID" doc:"呼び出し元サービス識別子" required:"true" example:"payment-service"`
+	TenantID         string          `header:"X-Tenant-ID" doc:"テナント・組織識別子" required:"true" example:"tenant-corp-a"`
+	KeyID            string          `header:"X-Key-ID" doc:"Tollgate API キー UUID" example:"550e8400-e29b-41d4-a716-446655440000"`
+	KeyPrefix        string          `header:"X-Key-Prefix" doc:"Tollgate API キー プレフィックス" example:"tlge-live-8f9c"`
+	UserID           string          `header:"X-User-ID" doc:"エンドユーザー識別子" example:"user-12345"`
+	AnthropicVersion string          `header:"anthropic-version" doc:"Anthropic API バージョン (デフォルト 2023-06-01)" example:"2023-06-01"`
+	AnthropicBeta    string          `header:"anthropic-beta" doc:"Anthropic Beta 機能ヘッダー (Prompt Caching 等)" example:"prompt-caching-2024-07-31"`
+	Environment      string          `header:"X-Environment" doc:"実行環境識別子 (例: production, staging, dev)" example:"staging"`
+	Feature          string          `header:"X-Feature" doc:"機能・ユースケース識別子 (例: rag-search, summarize)" example:"rag-search"`
+	Tags             string          `header:"X-Tags" doc:"カンマ区切りタグ (例: 'env=stg,team=alpha')" example:"team=alpha,experiment=1"`
+	RequestID        string          `header:"X-Request-ID" doc:"分散トレース・リクエスト追跡用一意識別子 (UUID)"`
+	Traceparent      string          `header:"traceparent" doc:"W3C 分散トレースコンテキストヘッダー"`
+	RawBody          json.RawMessage `doc:"Anthropic Messages API リクエストペイロード (JSON)"`
+}
+
+// MessagesOutput は Anthropic Messages API レスポンス型
+type MessagesOutput struct {
+	BillingType          string `header:"X-Billing-Type" doc:"テナントの課金プラン種別 (pay_as_you_go または capped)"`
+	QuotaLimitTokens     string `header:"X-Quota-Limit-Tokens" doc:"当月のトークン上限設定値 (または 'unlimited')"`
+	QuotaRemainingTokens string `header:"X-Quota-Remaining-Tokens" doc:"当月の残り利用可能トークン数 (または 'unlimited')"`
+	MonthlyUsageTokens   int64  `header:"X-Monthly-Usage-Tokens" doc:"当月の累計消費トークン数"`
+	MonthlyUsageCost     string `header:"X-Monthly-Usage-Cost" doc:"当月の累計概算利用コスト (USD)"`
+	RequestID            string `header:"X-Request-ID" doc:"リクエスト追跡識別子 (UUID)"`
+	Body                 any    `doc:"Anthropic Messages レスポンスまたは SSE ストリーム"`
+}
+
+// EmbeddingsInput は埋め込み生成リクエスト型
+type EmbeddingsInput struct {
+	GatewaySecret string          `header:"X-Gateway-Secret" doc:"ゲートウェイ共有シークレット (GATEWAY_SHARED_SECRET)" example:"gw_secret_abcdef1234567890abcdef1234567890"`
+	ServiceID     string          `header:"X-Service-ID" doc:"呼び出し元サービス識別子" required:"true" example:"payment-service"`
+	TenantID      string          `header:"X-Tenant-ID" doc:"テナント・組織識別子" required:"true" example:"tenant-corp-a"`
+	KeyID         string          `header:"X-Key-ID" doc:"Tollgate API キー UUID" example:"550e8400-e29b-41d4-a716-446655440000"`
+	KeyPrefix     string          `header:"X-Key-Prefix" doc:"Tollgate API キー プレフィックス" example:"tlge-live-8f9c"`
+	UserID        string          `header:"X-User-ID" doc:"エンドユーザー識別子" example:"user-12345"`
+	DataResidency string          `header:"X-Data-Residency" doc:"日本国内リージョンルーティング ('japan' 指定時は東日本リージョン限定)" enum:"japan"`
+	Environment   string          `header:"X-Environment" doc:"実行環境識別子 (例: production, staging, dev)" example:"staging"`
+	Feature       string          `header:"X-Feature" doc:"機能・ユースケース識別子 (例: rag-search, summarize)" example:"rag-search"`
+	Tags          string          `header:"X-Tags" doc:"カンマ区切りタグ (例: 'env=stg,team=alpha')" example:"team=alpha,experiment=1"`
+	RequestID     string          `header:"X-Request-ID" doc:"分散トレース・リクエスト追跡用一意識別子 (UUID)"`
+	Traceparent   string          `header:"traceparent" doc:"W3C 分散トレースコンテキストヘッダー"`
+	RawBody       json.RawMessage `doc:"OpenAI 互換 Embeddings リクエストペイロード (JSON)"`
+}
+
+// EmbeddingsOutput は埋め込み生成レスポンス型
+type EmbeddingsOutput struct {
+	BillingType          string                  `header:"X-Billing-Type" doc:"テナントの課金プラン種別 (pay_as_you_go または capped)"`
+	QuotaLimitTokens     string                  `header:"X-Quota-Limit-Tokens" doc:"当月のトークン上限設定値 (または 'unlimited')"`
+	QuotaRemainingTokens string                  `header:"X-Quota-Remaining-Tokens" doc:"当月の残り利用可能トークン数 (または 'unlimited')"`
+	MonthlyUsageTokens   int64                   `header:"X-Monthly-Usage-Tokens" doc:"当月の累計消費トークン数"`
+	MonthlyUsageCost     string                  `header:"X-Monthly-Usage-Cost" doc:"当月の累計概算利用コスト (USD)"`
+	RequestID            string                  `header:"X-Request-ID" doc:"リクエスト追跡識別子 (UUID)"`
+	Body                 entity.EmbeddingResponse `doc:"埋め込みベクトルレスポンス"`
+}
+
 // RealtimeInput は Realtime WebSocket 接続型
 type RealtimeInput struct {
 	GatewaySecret string `header:"X-Gateway-Secret" doc:"ゲートウェイ共有シークレット (GATEWAY_SHARED_SECRET)" example:"gw_secret_abcdef1234567890abcdef1234567890"`
@@ -142,6 +199,66 @@ type AdminListNotificationsInput struct {
 type AdminListNotificationsOutput struct {
 	Body struct {
 		Notifications []*entity.Notification `json:"notifications" doc:"アプリ内通知リスト (新しい順)"`
+	}
+}
+
+// AdminDeleteTenantInput はテナントデータ物理削除入力型
+type AdminDeleteTenantInput struct {
+	Authorization string `header:"Authorization" doc:"管理者用マスター API キー (Bearer 形式)" example:"Bearer sk-admin-master-key"`
+	GatewaySecret string `header:"X-Gateway-Secret" doc:"ゲートウェイ共有シークレット (GATEWAY_SHARED_SECRET)" example:"gw_secret_abcdef1234567890abcdef1234567890"`
+	ServiceID     string `path:"service_id" doc:"サービス識別子" required:"true" example:"payment-service"`
+	TenantID      string `path:"tenant_id" doc:"削除対象テナント識別子" required:"true" example:"tenant-corp-a"`
+}
+
+// AdminDeleteTenantOutput はテナントデータ物理削除出力型
+type AdminDeleteTenantOutput struct {
+	Body struct {
+		Status    string `json:"status" example:"ok" doc:"実行結果ステータス"`
+		Message   string `json:"message" example:"Tenant data deleted successfully" doc:"完了メッセージ"`
+		ServiceID string `json:"service_id" example:"payment-service" doc:"対象サービス識別子"`
+		TenantID  string `json:"tenant_id" example:"tenant-corp-a" doc:"対象テナント識別子"`
+	} `doc:"テナント削除結果"`
+}
+
+// AdminDeleteServiceInput はサービスデータ物理削除入力型
+type AdminDeleteServiceInput struct {
+	Authorization string `header:"Authorization" doc:"管理者用マスター API キー (Bearer 形式)" example:"Bearer sk-admin-master-key"`
+	GatewaySecret string `header:"X-Gateway-Secret" doc:"ゲートウェイ共有シークレット (GATEWAY_SHARED_SECRET)" example:"gw_secret_abcdef1234567890abcdef1234567890"`
+	ServiceID     string `path:"service_id" doc:"削除対象サービス識別子" required:"true" example:"payment-service"`
+}
+
+// AdminDeleteServiceOutput はサービスデータ物理削除出力型
+type AdminDeleteServiceOutput struct {
+	Body struct {
+		Status    string `json:"status" example:"ok" doc:"実行結果ステータス"`
+		Message   string `json:"message" example:"Service data deleted successfully" doc:"完了メッセージ"`
+		ServiceID string `json:"service_id" example:"payment-service" doc:"対象サービス識別子"`
+	} `doc:"サービス削除結果"`
+}
+
+// AdminListServicesInput は登録サービス一覧取得入力型
+type AdminListServicesInput struct {
+	Authorization string `header:"Authorization" doc:"管理者用マスター API キー (Bearer 形式)" example:"Bearer sk-admin-master-key"`
+}
+
+// AdminListServicesOutput は登録サービス一覧取得出力型
+type AdminListServicesOutput struct {
+	Body struct {
+		Services []*entity.ServiceSummary `json:"services" doc:"登録サービス一覧"`
+	}
+}
+
+// AdminListTenantsInput は指定サービス配下の登録テナント一覧取得入力型
+type AdminListTenantsInput struct {
+	Authorization string `header:"Authorization" doc:"管理者用マスター API キー (Bearer 形式)" example:"Bearer sk-admin-master-key"`
+	ServiceID     string `path:"service_id" doc:"サービス識別子" required:"true" example:"payment-service"`
+}
+
+// AdminListTenantsOutput は指定サービス配下の登録テナント一覧取得出力型
+type AdminListTenantsOutput struct {
+	Body struct {
+		ServiceID string                 `json:"service_id" example:"payment-service" doc:"対象サービス識別子"`
+		Tenants   []*entity.TenantSummary `json:"tenants" doc:"登録テナント一覧"`
 	}
 }
 
@@ -248,6 +365,9 @@ func SetupHumaAPI(
 
 	// 1-2. Readiness プローブ (/readyz)
 	readyHandler := func(ctx context.Context, input *struct{}) (*HealthOutput, error) {
+		if handler != nil && handler.IsShuttingDown() {
+			return nil, huma.Error503ServiceUnavailable("server is gracefully shutting down")
+		}
 		out := &HealthOutput{}
 		out.Body.Status = "ready"
 		out.Body.Database = "connected"
@@ -313,6 +433,54 @@ func SetupHumaAPI(
 				}
 				chain := handler.ChatCompletions
 				authMiddleware.Wrap(chain)(rw, req)
+			}
+		}
+		return nil, nil
+	})
+
+	// 2-2. POST /v1/messages (Anthropic Messages API compatible passthrough to Bedrock)
+	huma.Register(api, huma.Operation{
+		OperationID: "create-message",
+		Method:      http.MethodPost,
+		Path:        "/v1/messages",
+		Summary:     "Anthropic Messages API パススルー",
+		Description: "Anthropic Messages API 互換エンドポイント。Amazon Bedrock (Global 推論プロファイル / 東京入口) への劣化なしストリーミング・ツール呼び出し・構造化出力パススルー、キャッシュを含むトークン・コスト集計、予算ガードを実行。",
+		Tags:        []string{"サービス向け API"},
+		Security: []map[string][]string{
+			{"GatewayAuth": {}, "TenantAuth": {}},
+		},
+	}, func(ctx context.Context, input *MessagesInput) (*MessagesOutput, error) {
+		if authMiddleware != nil && handler != nil {
+			if hCtx, ok := ctx.Value(humaCtxKey).(huma.Context); ok {
+				req, rw := humago.Unwrap(hCtx)
+				if len(input.RawBody) > 0 {
+					req.Body = io.NopCloser(bytes.NewReader(input.RawBody))
+				}
+				authMiddleware.Wrap(handler.Messages)(rw, req)
+			}
+		}
+		return nil, nil
+	})
+
+	// 2-3. POST /v1/embeddings (OpenAI compatible embeddings with budget guard and residency)
+	huma.Register(api, huma.Operation{
+		OperationID: "create-embedding",
+		Method:      http.MethodPost,
+		Path:        "/v1/embeddings",
+		Summary:     "埋め込み (Embeddings) リクエストの作成",
+		Description: "OpenAI 互換のベクトル埋め込みエンドポイント。チャット補完と共通の予算ガード（当月クォータ超過時の 429 遮断）、ログ制御（テキスト・ベクトルの非出力）、データレジデンシー（東日本リージョン限定等）、トークン・コスト集計を実行。",
+		Tags:        []string{"サービス向け API"},
+		Security: []map[string][]string{
+			{"GatewayAuth": {}, "TenantAuth": {}},
+		},
+	}, func(ctx context.Context, input *EmbeddingsInput) (*EmbeddingsOutput, error) {
+		if authMiddleware != nil && handler != nil {
+			if hCtx, ok := ctx.Value(humaCtxKey).(huma.Context); ok {
+				req, rw := humago.Unwrap(hCtx)
+				if len(input.RawBody) > 0 {
+					req.Body = io.NopCloser(bytes.NewReader(input.RawBody))
+				}
+				authMiddleware.Wrap(handler.Embeddings)(rw, req)
 			}
 		}
 		return nil, nil
@@ -511,6 +679,143 @@ func SetupHumaAPI(
 		return out, nil
 	})
 
+	// 11. DELETE /v1/admin/services/{service_id}/tenants/{tenant_id}
+	huma.Register(api, huma.Operation{
+		OperationID: "delete-tenant-data",
+		Method:      http.MethodDelete,
+		Path:        "/v1/admin/services/{service_id}/tenants/{tenant_id}",
+		Summary:     "テナント全データの物理削除",
+		Description: "テナント解約時などに、指定された service_id および tenant_id に紐づく全設定・月次利用実績・カウンターデータを物理削除する。冪等性を持ち、存在しない場合も成功を返す。",
+		Tags:        []string{"管理者向け API (Admin)"},
+		Security: []map[string][]string{
+			{"AdminAuth": {}},
+			{"GatewayAuth": {}},
+		},
+	}, func(ctx context.Context, input *AdminDeleteTenantInput) (*AdminDeleteTenantOutput, error) {
+		isAdmin := verifyAdmin(adminHandler, input.Authorization)
+		isGateway := false
+		if authMiddleware != nil {
+			isGateway = VerifyGatewaySecret(input.GatewaySecret, authMiddleware.GatewayAuthConfig().SharedSecret, authMiddleware.GatewayAuthConfig().SharedSecretPrevious)
+		}
+		if !isAdmin && !isGateway {
+			return nil, huma.Error401Unauthorized("Invalid or missing admin API key or gateway secret")
+		}
+		if adminHandler == nil || adminHandler.UseCase() == nil {
+			return nil, huma.Error500InternalServerError("Admin usecase not configured")
+		}
+
+		if err := adminHandler.UseCase().DeleteTenant(ctx, input.ServiceID, input.TenantID); err != nil {
+			return nil, huma.Error500InternalServerError("Failed to delete tenant: " + err.Error())
+		}
+
+		out := &AdminDeleteTenantOutput{}
+		out.Body.Status = "ok"
+		out.Body.Message = "Tenant data deleted successfully"
+		out.Body.ServiceID = input.ServiceID
+		out.Body.TenantID = input.TenantID
+		return out, nil
+	})
+
+	// 12. DELETE /v1/admin/services/{service_id}
+	huma.Register(api, huma.Operation{
+		OperationID: "delete-service-data",
+		Method:      http.MethodDelete,
+		Path:        "/v1/admin/services/{service_id}",
+		Summary:     "サービス全データの物理削除",
+		Description: "サービス解約時などに、指定された service_id に紐づくサービス設定マスター、カウンター、および配下の全テナント利用実績を一括で物理削除する。冪等性を持ち、存在しない場合も成功を返す。",
+		Tags:        []string{"管理者向け API (Admin)"},
+		Security: []map[string][]string{
+			{"AdminAuth": {}},
+			{"GatewayAuth": {}},
+		},
+	}, func(ctx context.Context, input *AdminDeleteServiceInput) (*AdminDeleteServiceOutput, error) {
+		isAdmin := verifyAdmin(adminHandler, input.Authorization)
+		isGateway := false
+		if authMiddleware != nil {
+			isGateway = VerifyGatewaySecret(input.GatewaySecret, authMiddleware.GatewayAuthConfig().SharedSecret, authMiddleware.GatewayAuthConfig().SharedSecretPrevious)
+		}
+		if !isAdmin && !isGateway {
+			return nil, huma.Error401Unauthorized("Invalid or missing admin API key or gateway secret")
+		}
+		if adminHandler == nil || adminHandler.UseCase() == nil {
+			return nil, huma.Error500InternalServerError("Admin usecase not configured")
+		}
+
+		if err := adminHandler.UseCase().DeleteService(ctx, input.ServiceID); err != nil {
+			return nil, huma.Error500InternalServerError("Failed to delete service: " + err.Error())
+		}
+
+		out := &AdminDeleteServiceOutput{}
+		out.Body.Status = "ok"
+		out.Body.Message = "Service data deleted successfully"
+		out.Body.ServiceID = input.ServiceID
+		return out, nil
+	})
+
+	// 13. GET /v1/admin/services
+	huma.Register(api, huma.Operation{
+		OperationID: "list-services",
+		Method:      http.MethodGet,
+		Path:        "/v1/admin/services",
+		Summary:     "登録サービス一覧取得",
+		Description: "登録・上限設定されている全サービスの一覧と親枠設定サマリを取得する。",
+		Tags:        []string{"管理者向け API (Admin)"},
+		Security: []map[string][]string{
+			{"AdminAuth": {}},
+		},
+	}, func(ctx context.Context, input *AdminListServicesInput) (*AdminListServicesOutput, error) {
+		if !verifyAdmin(adminHandler, input.Authorization) {
+			return nil, huma.Error401Unauthorized("Invalid or missing admin API key")
+		}
+		if adminHandler == nil || adminHandler.UseCase() == nil {
+			return nil, huma.Error500InternalServerError("Admin usecase not configured")
+		}
+
+		services, err := adminHandler.UseCase().ListServices(ctx)
+		if err != nil {
+			return nil, huma.Error500InternalServerError("Failed to list services: " + err.Error())
+		}
+		if services == nil {
+			services = []*entity.ServiceSummary{}
+		}
+
+		out := &AdminListServicesOutput{}
+		out.Body.Services = services
+		return out, nil
+	})
+
+	// 14. GET /v1/admin/services/{service_id}/tenants
+	huma.Register(api, huma.Operation{
+		OperationID: "list-service-tenants",
+		Method:      http.MethodGet,
+		Path:        "/v1/admin/services/{service_id}/tenants",
+		Summary:     "サービス配下テナント一覧取得",
+		Description: "指定サービス配下に登録・上限設定されている全テナントの一覧と個別枠設定サマリを取得する。",
+		Tags:        []string{"管理者向け API (Admin)"},
+		Security: []map[string][]string{
+			{"AdminAuth": {}},
+		},
+	}, func(ctx context.Context, input *AdminListTenantsInput) (*AdminListTenantsOutput, error) {
+		if !verifyAdmin(adminHandler, input.Authorization) {
+			return nil, huma.Error401Unauthorized("Invalid or missing admin API key")
+		}
+		if adminHandler == nil || adminHandler.UseCase() == nil {
+			return nil, huma.Error500InternalServerError("Admin usecase not configured")
+		}
+
+		tenants, err := adminHandler.UseCase().ListTenants(ctx, input.ServiceID)
+		if err != nil {
+			return nil, huma.Error500InternalServerError("Failed to list tenants: " + err.Error())
+		}
+		if tenants == nil {
+			tenants = []*entity.TenantSummary{}
+		}
+
+		out := &AdminListTenantsOutput{}
+		out.Body.ServiceID = input.ServiceID
+		out.Body.Tenants = tenants
+		return out, nil
+	})
 
 	// 全エンドポイントの OpenAPI 定義に共通ステータスコードを注入
 	errorSchema := &huma.Schema{

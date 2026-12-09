@@ -522,6 +522,109 @@ func (s *SQLiteStore) ListNotifications(ctx context.Context, limit int) ([]*enti
 	return list, nil
 }
 
+func (s *SQLiteStore) DeleteTenantData(ctx context.Context, serviceID, tenantID string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("failed to begin transaction: %w", err)
+	}
+	defer func() {
+		_ = tx.Rollback()
+	}()
+
+	if _, err := tx.ExecContext(ctx, "DELETE FROM kura_tenant_configs WHERE service_id = ? AND tenant_id = ?", serviceID, tenantID); err != nil {
+		return fmt.Errorf("failed to delete tenant configs: %w", err)
+	}
+
+	if _, err := tx.ExecContext(ctx, "DELETE FROM kura_tenant_usage WHERE service_id = ? AND tenant_id = ?", serviceID, tenantID); err != nil {
+		return fmt.Errorf("failed to delete tenant usage: %w", err)
+	}
+
+	counterPrefix := fmt.Sprintf("svc:%s:tenant:%s:%%", serviceID, tenantID)
+	if _, err := tx.ExecContext(ctx, "DELETE FROM kura_cost_counters WHERE counter_key LIKE ?", counterPrefix); err != nil {
+		return fmt.Errorf("failed to delete tenant cost counters: %w", err)
+	}
+
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("failed to commit transaction: %w", err)
+	}
+	return nil
+}
+
+func (s *SQLiteStore) DeleteServiceData(ctx context.Context, serviceID string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("failed to begin transaction: %w", err)
+	}
+	defer func() {
+		_ = tx.Rollback()
+	}()
+
+	if _, err := tx.ExecContext(ctx, "DELETE FROM kura_service_configs WHERE service_id = ?", serviceID); err != nil {
+		return fmt.Errorf("failed to delete service config: %w", err)
+	}
+
+	if _, err := tx.ExecContext(ctx, "DELETE FROM kura_tenant_configs WHERE service_id = ?", serviceID); err != nil {
+		return fmt.Errorf("failed to delete service tenant configs: %w", err)
+	}
+
+	if _, err := tx.ExecContext(ctx, "DELETE FROM kura_tenant_usage WHERE service_id = ?", serviceID); err != nil {
+		return fmt.Errorf("failed to delete service tenant usage: %w", err)
+	}
+
+	counterPrefix := fmt.Sprintf("svc:%s:%%", serviceID)
+	if _, err := tx.ExecContext(ctx, "DELETE FROM kura_cost_counters WHERE counter_key LIKE ?", counterPrefix); err != nil {
+		return fmt.Errorf("failed to delete service cost counters: %w", err)
+	}
+
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("failed to commit transaction: %w", err)
+	}
+	return nil
+}
+
 func (s *SQLiteStore) Ping(ctx context.Context) error {
 	return s.db.PingContext(ctx)
 }
+
+func (s *SQLiteStore) ListServices(ctx context.Context) ([]*entity.ServiceSummary, error) {
+	rows, err := s.db.QueryContext(ctx, "SELECT service_id, billing_type, cost_limit, updated_at FROM kura_service_configs ORDER BY service_id ASC")
+	if err != nil {
+		return nil, fmt.Errorf("failed to query service configs: %w", err)
+	}
+	defer rows.Close()
+
+	var list []*entity.ServiceSummary
+	for rows.Next() {
+		var sm entity.ServiceSummary
+		if err := rows.Scan(&sm.ServiceID, &sm.BillingType, &sm.CostLimit, &sm.UpdatedAt); err != nil {
+			return nil, fmt.Errorf("failed to scan service config: %w", err)
+		}
+		list = append(list, &sm)
+	}
+	return list, nil
+}
+
+func (s *SQLiteStore) ListTenants(ctx context.Context, serviceID string) ([]*entity.TenantSummary, error) {
+	rows, err := s.db.QueryContext(ctx, "SELECT service_id, tenant_id, billing_type, cost_limit, updated_at FROM kura_tenant_configs WHERE service_id = ? ORDER BY tenant_id ASC", serviceID)
+	if err != nil {
+		return nil, fmt.Errorf("failed to query tenant configs: %w", err)
+	}
+	defer rows.Close()
+
+	var list []*entity.TenantSummary
+	for rows.Next() {
+		var tm entity.TenantSummary
+		if err := rows.Scan(&tm.ServiceID, &tm.TenantID, &tm.BillingType, &tm.CostLimit, &tm.UpdatedAt); err != nil {
+			return nil, fmt.Errorf("failed to scan tenant config: %w", err)
+		}
+		list = append(list, &tm)
+	}
+	return list, nil
+}
+

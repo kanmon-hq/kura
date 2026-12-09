@@ -94,6 +94,92 @@
       "output_cost": 15.00,
       "cached_input_cost": 0.30,
       "reasoning_cost": 15.00
+    },
+    "global.anthropic.claude-3-7-sonnet-20250219-v1:0": {
+      "input_cost": 3.00,
+      "output_cost": 15.00,
+      "cached_input_cost": 0.30,
+      "reasoning_cost": 15.00
+    },
+    "anthropic.claude-3-7-sonnet-20250219-v1:0": {
+      "input_cost": 3.00,
+      "output_cost": 15.00,
+      "cached_input_cost": 0.30,
+      "reasoning_cost": 15.00
+    },
+    "claude-3-7-sonnet-20250219": {
+      "input_cost": 3.00,
+      "output_cost": 15.00,
+      "cached_input_cost": 0.30,
+      "reasoning_cost": 15.00
+    },
+    "global.anthropic.claude-3-5-sonnet-20241022-v2:0": {
+      "input_cost": 3.00,
+      "output_cost": 15.00,
+      "cached_input_cost": 0.30,
+      "reasoning_cost": 15.00
+    },
+    "anthropic.claude-3-5-sonnet-20241022-v2:0": {
+      "input_cost": 3.00,
+      "output_cost": 15.00,
+      "cached_input_cost": 0.30,
+      "reasoning_cost": 15.00
+    },
+    "claude-3-5-sonnet-20241022": {
+      "input_cost": 3.00,
+      "output_cost": 15.00,
+      "cached_input_cost": 0.30,
+      "reasoning_cost": 15.00
+    },
+    "global.anthropic.claude-3-5-haiku-20241022-v1:0": {
+      "input_cost": 0.80,
+      "output_cost": 4.00,
+      "cached_input_cost": 0.08,
+      "reasoning_cost": 4.00
+    },
+    "anthropic.claude-3-5-haiku-20241022-v1:0": {
+      "input_cost": 0.80,
+      "output_cost": 4.00,
+      "cached_input_cost": 0.08,
+      "reasoning_cost": 4.00
+    },
+    "claude-3-5-haiku-20241022": {
+      "input_cost": 0.80,
+      "output_cost": 4.00,
+      "cached_input_cost": 0.08,
+      "reasoning_cost": 4.00
+    },
+    "text-embedding-3-small": {
+      "input_cost": 0.02,
+      "output_cost": 0.00
+    },
+    "azure/text-embedding-3-small": {
+      "input_cost": 0.02,
+      "output_cost": 0.00
+    },
+    "text-embedding-3-large": {
+      "input_cost": 0.13,
+      "output_cost": 0.00
+    },
+    "azure/text-embedding-3-large": {
+      "input_cost": 0.13,
+      "output_cost": 0.00
+    },
+    "text-embedding-ada-002": {
+      "input_cost": 0.10,
+      "output_cost": 0.00
+    },
+    "azure/text-embedding-ada-002": {
+      "input_cost": 0.10,
+      "output_cost": 0.00
+    },
+    "amazon.titan-embed-text-v1": {
+      "input_cost": 0.10,
+      "output_cost": 0.00
+    },
+    "amazon.titan-embed-text-v2:0": {
+      "input_cost": 0.02,
+      "output_cost": 0.00
     }
   },
   "aliases": {
@@ -101,6 +187,9 @@
     "default": "gpt-5.4-mini",
     "smart": "claude-3-5-sonnet",
     "code": "claude-3-5-sonnet",
-    "flash": "gemini-1.5-flash"
+    "flash": "gemini-1.5-flash",
+    "planner": "global.anthropic.claude-3-7-sonnet-20250219-v1:0",
+    "rules": "global.anthropic.claude-3-5-sonnet-20241022-v2:0",
+    "light": "global.anthropic.claude-3-5-haiku-20241022-v1:0"
   }
 }

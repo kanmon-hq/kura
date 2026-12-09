@@ -318,6 +318,106 @@ func (m *MemoryStore) ListNotifications(ctx context.Context, limit int) ([]*enti
 	return copied, nil
 }
 
+func (m *MemoryStore) DeleteTenantData(ctx context.Context, serviceID, tenantID string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	// 1. テナント設定削除
+	delete(m.tenantConfigs, serviceID+"#"+tenantID)
+
+	// 2. テナントコストカウンター削除
+	tenantCostPrefix := serviceID + "#" + tenantID + "#"
+	for k := range m.tenantCosts {
+		if strings.HasPrefix(k, tenantCostPrefix) {
+			delete(m.tenantCosts, k)
+		}
+	}
+
+	// 3. テナント利用実績削除
+	for k := range m.usages {
+		if strings.HasPrefix(k, tenantCostPrefix) {
+			delete(m.usages, k)
+		}
+	}
+	return nil
+}
+
+func (m *MemoryStore) DeleteServiceData(ctx context.Context, serviceID string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	// 1. サービス設定削除
+	delete(m.serviceConfigs, serviceID)
+
+	// 2. サービスコストカウンター削除
+	svcCostPrefix := serviceID + "#"
+	for k := range m.serviceCosts {
+		if strings.HasPrefix(k, svcCostPrefix) {
+			delete(m.serviceCosts, k)
+		}
+	}
+
+	// 3. 配下のテナント設定削除
+	for k := range m.tenantConfigs {
+		if strings.HasPrefix(k, svcCostPrefix) {
+			delete(m.tenantConfigs, k)
+		}
+	}
+
+	// 4. 配下のテナントコストカウンター削除
+	for k := range m.tenantCosts {
+		if strings.HasPrefix(k, svcCostPrefix) {
+			delete(m.tenantCosts, k)
+		}
+	}
+
+	// 5. 配下のテナント利用実績削除
+	for k := range m.usages {
+		if strings.HasPrefix(k, svcCostPrefix) {
+			delete(m.usages, k)
+		}
+	}
+
+	return nil
+}
+
 func (m *MemoryStore) Ping(ctx context.Context) error {
 	return nil
 }
+
+func (m *MemoryStore) ListServices(ctx context.Context) ([]*entity.ServiceSummary, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+
+	var list []*entity.ServiceSummary
+	for _, cfg := range m.serviceConfigs {
+		list = append(list, &entity.ServiceSummary{
+			ServiceID:   cfg.ServiceID,
+			BillingType: cfg.BillingType,
+			CostLimit:   cfg.CostLimit,
+			UpdatedAt:   cfg.UpdatedAt,
+		})
+	}
+	return list, nil
+}
+
+func (m *MemoryStore) ListTenants(ctx context.Context, serviceID string) ([]*entity.TenantSummary, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+
+	var list []*entity.TenantSummary
+	prefix := serviceID + "#"
+	for _, cfg := range m.tenantConfigs {
+		if cfg.ServiceID == serviceID || strings.HasPrefix(cfg.TenantID, prefix) {
+			list = append(list, &entity.TenantSummary{
+				ServiceID:   cfg.ServiceID,
+				TenantID:    cfg.TenantID,
+				BillingType: cfg.BillingType,
+				CostLimit:   cfg.CostLimit,
+				UpdatedAt:   cfg.UpdatedAt,
+			})
+		}
+	}
+	return list, nil
+}
+

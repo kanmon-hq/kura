@@ -44,6 +44,11 @@ func (h *Handler) SetShuttingDown(val bool) {
 	h.isShuttingDown.Store(val)
 }
 
+// IsShuttingDown はシャットダウン移行中かどうかを返す
+func (h *Handler) IsShuttingDown() bool {
+	return h.isShuttingDown.Load()
+}
+
 // Liveness はプロセスの死活監視用エンドポイント (GET /livez)
 // 外部依存関係を見ず、プロセスが稼働中であれば常に 200 OK を返す
 func (h *Handler) Liveness(w http.ResponseWriter, r *http.Request) {
@@ -169,6 +174,82 @@ func (h *Handler) ChatCompletions(w http.ResponseWriter, r *http.Request) {
 	}
 
 	h.chatUseCase.HandleChatCompletion(w, r, tenantCtx, &req)
+}
+
+// Messages は Anthropic Messages API 互換のパススルーエンドポイント (POST /v1/messages)
+func (h *Handler) Messages(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		WriteError(w, entity.NewStandardError(
+			http.StatusMethodNotAllowed,
+			entity.ErrorTypeInvalidRequest,
+			"Method not allowed",
+			"",
+		))
+		return
+	}
+
+	tenantCtx := GetTenantContextFromContext(r.Context())
+	if tenantCtx == nil {
+		WriteError(w, entity.NewStandardError(
+			http.StatusUnauthorized,
+			entity.ErrorTypeUnauthorized,
+			"Unauthorized",
+			"",
+		))
+		return
+	}
+
+	bodyBytes, err := io.ReadAll(r.Body)
+	if err != nil {
+		WriteError(w, entity.NewStandardError(
+			http.StatusBadRequest,
+			entity.ErrorTypeInvalidRequest,
+			"Failed to read request body",
+			"",
+		))
+		return
+	}
+	defer r.Body.Close()
+
+	h.chatUseCase.HandleMessages(w, r, tenantCtx, bodyBytes)
+}
+
+// Embeddings は OpenAI 互換の埋め込みエンドポイント (POST /v1/embeddings)
+func (h *Handler) Embeddings(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		WriteError(w, entity.NewStandardError(
+			http.StatusMethodNotAllowed,
+			entity.ErrorTypeInvalidRequest,
+			"Method not allowed",
+			"",
+		))
+		return
+	}
+
+	tenantCtx := GetTenantContextFromContext(r.Context())
+	if tenantCtx == nil {
+		WriteError(w, entity.NewStandardError(
+			http.StatusUnauthorized,
+			entity.ErrorTypeUnauthorized,
+			"Unauthorized",
+			"",
+		))
+		return
+	}
+
+	bodyBytes, err := io.ReadAll(r.Body)
+	if err != nil {
+		WriteError(w, entity.NewStandardError(
+			http.StatusBadRequest,
+			entity.ErrorTypeInvalidRequest,
+			"Failed to read request body",
+			"",
+		))
+		return
+	}
+	defer r.Body.Close()
+
+	h.chatUseCase.HandleEmbeddings(w, r, tenantCtx, bodyBytes)
 }
 
 // Realtime は WebSocket パススルーエンドポイント (GET /v1/realtime)

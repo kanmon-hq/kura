@@ -217,6 +217,92 @@ func (s *ValkeyCostStore) GetTenantConfig(ctx context.Context, serviceID, tenant
 	}, nil
 }
 
+func (s *ValkeyCostStore) DeleteTenantData(ctx context.Context, serviceID, tenantID string) error {
+	configKey := s.tenantConfigKey(serviceID, tenantID)
+	_ = s.client.Del(ctx, configKey).Err()
+
+	pattern := fmt.Sprintf("{kura:svc:%s}:tenant:%s:cost:*", serviceID, tenantID)
+	iter := s.client.Scan(ctx, 0, pattern, 0).Iterator()
+	var keys []string
+	for iter.Next(ctx) {
+		keys = append(keys, iter.Val())
+	}
+	if err := iter.Err(); err != nil {
+		return err
+	}
+	if len(keys) > 0 {
+		return s.client.Del(ctx, keys...).Err()
+	}
+	return nil
+}
+
+func (s *ValkeyCostStore) DeleteServiceData(ctx context.Context, serviceID string) error {
+	pattern := fmt.Sprintf("{kura:svc:%s}:*", serviceID)
+	iter := s.client.Scan(ctx, 0, pattern, 0).Iterator()
+	var keys []string
+	for iter.Next(ctx) {
+		keys = append(keys, iter.Val())
+	}
+	if err := iter.Err(); err != nil {
+		return err
+	}
+	if len(keys) > 0 {
+		return s.client.Del(ctx, keys...).Err()
+	}
+	return nil
+}
+
 func (s *ValkeyCostStore) Ping(ctx context.Context) error {
 	return s.client.Ping(ctx).Err()
 }
+
+func (s *ValkeyCostStore) ListServices(ctx context.Context) ([]*entity.ServiceSummary, error) {
+	iter := s.client.Scan(ctx, 0, "{kura:svc:*}:config", 0).Iterator()
+	var list []*entity.ServiceSummary
+	for iter.Next(ctx) {
+		key := iter.Val()
+		// key: {kura:svc:<serviceID>}:config
+		parts := strings.Split(key, ":")
+		if len(parts) >= 2 {
+			svcID := strings.TrimSuffix(strings.TrimPrefix(parts[1], "svc:"), "}")
+			svcID = strings.TrimPrefix(svcID, "{")
+			svcID = strings.TrimSuffix(svcID, "}")
+			cfg, err := s.GetServiceConfig(ctx, svcID)
+			if err == nil && cfg != nil {
+				list = append(list, &entity.ServiceSummary{
+					ServiceID:   cfg.ServiceID,
+					BillingType: cfg.BillingType,
+					CostLimit:   cfg.CostLimit,
+					UpdatedAt:   cfg.UpdatedAt,
+				})
+			}
+		}
+	}
+	return list, iter.Err()
+}
+
+func (s *ValkeyCostStore) ListTenants(ctx context.Context, serviceID string) ([]*entity.TenantSummary, error) {
+	pattern := fmt.Sprintf("{kura:svc:%s}:tenant:*:config", serviceID)
+	iter := s.client.Scan(ctx, 0, pattern, 0).Iterator()
+	var list []*entity.TenantSummary
+	for iter.Next(ctx) {
+		key := iter.Val()
+		// key: {kura:svc:<serviceID>}:tenant:<tenantID>:config
+		parts := strings.Split(key, ":")
+		if len(parts) >= 4 {
+			tenantID := parts[3]
+			cfg, err := s.GetTenantConfig(ctx, serviceID, tenantID)
+			if err == nil && cfg != nil {
+				list = append(list, &entity.TenantSummary{
+					ServiceID:   cfg.ServiceID,
+					TenantID:    cfg.TenantID,
+					BillingType: cfg.BillingType,
+					CostLimit:   cfg.CostLimit,
+					UpdatedAt:   cfg.UpdatedAt,
+				})
+			}
+		}
+	}
+	return list, iter.Err()
+}
+

@@ -87,7 +87,7 @@ X-Tenant-ID: {{tenantId}}
 ### 2. 管理 API (Admin)
 ### ==================================================
 
-### ⑤ テナントクォータ・月次予算上限の設定
+### ⑤ テナントクォータ・月次予算上限の設定 (テナント個別)
 POST {{baseUrl}}/v1/admin/limits
 Authorization: Bearer {{adminKey}}
 Content-Type: application/json
@@ -98,6 +98,18 @@ Content-Type: application/json
   "cost_limit": 100.0,
   "billing_type": "capped"
 }
+
+### ⑤-2 サービス全体の月次予算上限（親枠）設定 (tenant_id 未指定)
+POST {{baseUrl}}/v1/admin/limits
+Authorization: Bearer {{adminKey}}
+Content-Type: application/json
+
+{
+  "service_id": "{{serviceId}}",
+  "cost_limit": 500.0,
+  "billing_type": "capped"
+}
+
 
 ### ⑥ サービス別月次利用実績 & モデル内訳レポート取得
 GET {{baseUrl}}/v1/admin/usage?service_id={{serviceId}}&month=2026-09

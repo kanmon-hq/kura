@@ -378,6 +378,34 @@ func (c *CachedCostStore) GetTenantConfig(ctx context.Context, serviceID, tenant
 	return cfg, err
 }
 
+func (c *CachedCostStore) DeleteTenantData(ctx context.Context, serviceID, tenantID string) error {
+	c.InvalidateTenant(serviceID, tenantID)
+
+	c.bufferMu.Lock()
+	for k := range c.buffer {
+		if k.serviceID == serviceID && k.tenantID == tenantID {
+			delete(c.buffer, k)
+		}
+	}
+	c.bufferMu.Unlock()
+
+	return c.underlying.DeleteTenantData(ctx, serviceID, tenantID)
+}
+
+func (c *CachedCostStore) DeleteServiceData(ctx context.Context, serviceID string) error {
+	c.InvalidateService(serviceID)
+
+	c.bufferMu.Lock()
+	for k := range c.buffer {
+		if k.serviceID == serviceID {
+			delete(c.buffer, k)
+		}
+	}
+	c.bufferMu.Unlock()
+
+	return c.underlying.DeleteServiceData(ctx, serviceID)
+}
+
 func (c *CachedCostStore) Ping(ctx context.Context) error {
 	return c.underlying.Ping(ctx)
 }
@@ -433,4 +461,12 @@ func (c *CachedCostStore) Close() error {
 		c.flushWg.Wait()
 	}
 	return c.Flush(context.Background())
+}
+
+func (c *CachedCostStore) ListServices(ctx context.Context) ([]*entity.ServiceSummary, error) {
+	return c.underlying.ListServices(ctx)
+}
+
+func (c *CachedCostStore) ListTenants(ctx context.Context, serviceID string) ([]*entity.TenantSummary, error) {
+	return c.underlying.ListTenants(ctx, serviceID)
 }
