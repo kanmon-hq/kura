@@ -233,7 +233,10 @@ func TestContract_SecurityAndMultiTenant(t *testing.T) {
 		reqA.Header.Set("X-Service-ID", "svc-iso")
 		reqA.Header.Set("X-Tenant-ID", "tenant-exhausted")
 
-		respA, _ := client.Do(reqA)
+		respA, err := client.Do(reqA)
+		if err != nil {
+			t.Fatalf("request A failed: %v", err)
+		}
 		defer respA.Body.Close()
 		if respA.StatusCode != http.StatusTooManyRequests {
 			t.Errorf("expected 429 for quota exhausted tenant, got %d", respA.StatusCode)
@@ -246,7 +249,10 @@ func TestContract_SecurityAndMultiTenant(t *testing.T) {
 		reqB.Header.Set("X-Service-ID", "svc-iso")
 		reqB.Header.Set("X-Tenant-ID", "tenant-healthy")
 
-		respB, _ := client.Do(reqB)
+		respB, err := client.Do(reqB)
+		if err != nil {
+			t.Fatalf("request B failed: %v", err)
+		}
 		defer respB.Body.Close()
 		if respB.StatusCode != http.StatusOK {
 			t.Errorf("expected 200 for healthy tenant, got %d", respB.StatusCode)
@@ -260,7 +266,10 @@ func TestContract_SecurityAndMultiTenant(t *testing.T) {
 		reqRestricted.Header.Set("X-Tenant-ID", "tenant-restricted")
 		reqRestricted.Header.Set("X-Allowed-Models", "gpt-5.4-mini") // gpt-4o は不許可
 
-		respRestricted, _ := client.Do(reqRestricted)
+		respRestricted, err := client.Do(reqRestricted)
+		if err != nil {
+			t.Fatalf("restricted model request failed: %v", err)
+		}
 		defer respRestricted.Body.Close()
 		if respRestricted.StatusCode != http.StatusForbidden {
 			t.Errorf("expected 403 for disallowed model request, got %d", respRestricted.StatusCode)
