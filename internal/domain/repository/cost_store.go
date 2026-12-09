@@ -38,6 +38,12 @@ type CostStore interface {
 	// DeleteServiceData は指定サービスの全設定・カウンター・配下データを物理削除する (サービス解約時クリーンアップ用)
 	DeleteServiceData(ctx context.Context, serviceID string) error
 
+	// ListServices は登録・設定済みのサービス一覧サマリを取得する
+	ListServices(ctx context.Context) ([]*entity.ServiceSummary, error)
+
+	// ListTenants は指定サービス配下の登録・設定済みテナント一覧サマリを取得する
+	ListTenants(ctx context.Context, serviceID string) ([]*entity.TenantSummary, error)
+
 	// Ping はストアへの疎通健全性を確認する
 	Ping(ctx context.Context) error
 }

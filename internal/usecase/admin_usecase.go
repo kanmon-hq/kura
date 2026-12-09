@@ -23,6 +23,8 @@ type AdminUseCase interface {
 	DeleteTenant(ctx context.Context, serviceID, tenantID string) error
 	DeleteService(ctx context.Context, serviceID string) error
 	ListNotifications(ctx context.Context, limit int) ([]*entity.Notification, error)
+	ListServices(ctx context.Context) ([]*entity.ServiceSummary, error)
+	ListTenants(ctx context.Context, serviceID string) ([]*entity.TenantSummary, error)
 }
 
 type adminUseCase struct {
@@ -110,6 +112,17 @@ func (u *adminUseCase) DeleteService(ctx context.Context, serviceID string) erro
 
 func (u *adminUseCase) ListNotifications(ctx context.Context, limit int) ([]*entity.Notification, error) {
 	return u.usageStore.ListNotifications(ctx, limit)
+}
+
+func (u *adminUseCase) ListServices(ctx context.Context) ([]*entity.ServiceSummary, error) {
+	return u.costStore.ListServices(ctx)
+}
+
+func (u *adminUseCase) ListTenants(ctx context.Context, serviceID string) ([]*entity.TenantSummary, error) {
+	if serviceID == "" {
+		return nil, fmt.Errorf("service_id is required")
+	}
+	return u.costStore.ListTenants(ctx, serviceID)
 }
 
 

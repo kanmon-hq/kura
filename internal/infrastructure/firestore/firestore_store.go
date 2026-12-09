@@ -753,4 +753,53 @@ func (s *FirestoreStore) DeleteServiceData(ctx context.Context, serviceID string
 	return nil
 }
 
+func (s *FirestoreStore) ListServices(ctx context.Context) ([]*entity.ServiceSummary, error) {
+	iter := s.client.Collection(colServiceConfigs).Documents(ctx)
+	var list []*entity.ServiceSummary
+	for {
+		doc, err := iter.Next()
+		if errors.Is(err, iterator.Done) {
+			break
+		}
+		if err != nil {
+			return nil, err
+		}
+		var cfg entity.ServiceConfig
+		if err := doc.DataTo(&cfg); err == nil && cfg.ServiceID != "" {
+			list = append(list, &entity.ServiceSummary{
+				ServiceID:   cfg.ServiceID,
+				BillingType: cfg.BillingType,
+				CostLimit:   cfg.CostLimit,
+				UpdatedAt:   cfg.UpdatedAt,
+			})
+		}
+	}
+	return list, nil
+}
+
+func (s *FirestoreStore) ListTenants(ctx context.Context, serviceID string) ([]*entity.TenantSummary, error) {
+	iter := s.client.Collection(colTenantConfigs).Where("service_id", "==", serviceID).Documents(ctx)
+	var list []*entity.TenantSummary
+	for {
+		doc, err := iter.Next()
+		if errors.Is(err, iterator.Done) {
+			break
+		}
+		if err != nil {
+			return nil, err
+		}
+		var cfg entity.TenantConfig
+		if err := doc.DataTo(&cfg); err == nil && cfg.TenantID != "" {
+			list = append(list, &entity.TenantSummary{
+				ServiceID:   cfg.ServiceID,
+				TenantID:    cfg.TenantID,
+				BillingType: cfg.BillingType,
+				CostLimit:   cfg.CostLimit,
+				UpdatedAt:   cfg.UpdatedAt,
+			})
+		}
+	}
+	return list, nil
+}
+
 

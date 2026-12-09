@@ -349,6 +349,23 @@ func (r *dynamodbQuotaRepository) SetServiceConfig(ctx context.Context, cfg *ent
 		return r.fallback.SetServiceConfig(ctx, cfg)
 	}
 
+	// サービスカタログレコード (PK: SERVICES, SK: SERVICE#<serviceID>) も保存 (Query で O(1) 取得用)
+	catalogSummary := &entity.ServiceSummary{
+		ServiceID:   cfg.ServiceID,
+		BillingType: cfg.BillingType,
+		CostLimit:   cfg.CostLimit,
+		UpdatedAt:   cfg.UpdatedAt,
+	}
+	catalogItem, _ := attributevalue.MarshalMap(catalogSummary)
+	if catalogItem != nil {
+		catalogItem["pk"] = &types.AttributeValueMemberS{Value: entity.BuildServicesCatalogPK()}
+		catalogItem["sk"] = &types.AttributeValueMemberS{Value: entity.BuildServicesCatalogSK(cfg.ServiceID)}
+		_, _ = r.client.PutItem(ctx, &dynamodb.PutItemInput{
+			TableName: aws.String(r.tableName),
+			Item:      catalogItem,
+		})
+	}
+
 	_ = r.fallback.SetServiceConfig(ctx, cfg)
 	return nil
 }
@@ -416,6 +433,42 @@ func (r *dynamodbQuotaRepository) SetTenantConfig(ctx context.Context, cfg *enti
 	if err != nil {
 		log.Printf("[WARN] DynamoDB SetTenantConfig error, fallback to memory: %v", err)
 		return r.fallback.SetTenantConfig(ctx, cfg)
+	}
+
+	// テナントカタログレコード (PK: SERVICE#<svc>#TENANTS, SK: TENANT#<tenantID>) も保存
+	tenantSummary := &entity.TenantSummary{
+		ServiceID:   cfg.ServiceID,
+		TenantID:    cfg.TenantID,
+		BillingType: cfg.BillingType,
+		CostLimit:   cfg.CostLimit,
+		UpdatedAt:   cfg.UpdatedAt,
+	}
+	tItem, _ := attributevalue.MarshalMap(tenantSummary)
+	if tItem != nil {
+		tItem["pk"] = &types.AttributeValueMemberS{Value: entity.BuildTenantsCatalogPK(cfg.ServiceID)}
+		tItem["sk"] = &types.AttributeValueMemberS{Value: entity.BuildTenantsCatalogSK(cfg.TenantID)}
+		_, _ = r.client.PutItem(ctx, &dynamodb.PutItemInput{
+			TableName: aws.String(r.tableName),
+			Item:      tItem,
+		})
+	}
+
+	// 親サービスのカタログも存在を担保
+	svcSummary := &entity.ServiceSummary{
+		ServiceID:   cfg.ServiceID,
+		BillingType: "capped",
+		CostLimit:   0,
+		UpdatedAt:   cfg.UpdatedAt,
+	}
+	svcItem, _ := attributevalue.MarshalMap(svcSummary)
+	if svcItem != nil {
+		svcItem["pk"] = &types.AttributeValueMemberS{Value: entity.BuildServicesCatalogPK()}
+		svcItem["sk"] = &types.AttributeValueMemberS{Value: entity.BuildServicesCatalogSK(cfg.ServiceID)}
+		_, _ = r.client.PutItem(ctx, &dynamodb.PutItemInput{
+			TableName:           aws.String(r.tableName),
+			Item:                svcItem,
+			ConditionExpression: aws.String("attribute_not_exists(pk)"),
+		})
 	}
 
 	_ = r.fallback.SetTenantConfig(ctx, cfg)
@@ -656,6 +709,15 @@ func (r *dynamodbQuotaRepository) DeleteTenantData(ctx context.Context, serviceI
 		input.ExclusiveStartKey = out.LastEvaluatedKey
 	}
 
+	// 2. テナントカタログからも削除
+	_, _ = r.client.DeleteItem(ctx, &dynamodb.DeleteItemInput{
+		TableName: aws.String(r.tableName),
+		Key: map[string]types.AttributeValue{
+			"pk": &types.AttributeValueMemberS{Value: entity.BuildTenantsCatalogPK(serviceID)},
+			"sk": &types.AttributeValueMemberS{Value: entity.BuildTenantsCatalogSK(tenantID)},
+		},
+	})
+
 	_ = r.fallback.DeleteTenantData(ctx, serviceID, tenantID)
 	return nil
 }
@@ -672,7 +734,16 @@ func (r *dynamodbQuotaRepository) DeleteServiceData(ctx context.Context, service
 		},
 	})
 
-	// 2. GSI_ServiceUsage から配下の月次利用実績をクエリして削除
+	// 2. サービスカタログ削除
+	_, _ = r.client.DeleteItem(ctx, &dynamodb.DeleteItemInput{
+		TableName: aws.String(r.tableName),
+		Key: map[string]types.AttributeValue{
+			"pk": &types.AttributeValueMemberS{Value: entity.BuildServicesCatalogPK()},
+			"sk": &types.AttributeValueMemberS{Value: entity.BuildServicesCatalogSK(serviceID)},
+		},
+	})
+
+	// 3. GSI_ServiceUsage から配下の月次利用実績をクエリして削除
 	gsiInput := &dynamodb.QueryInput{
 		TableName:              aws.String(r.tableName),
 		IndexName:              aws.String(GSIServiceUsage),
@@ -708,6 +779,134 @@ func (r *dynamodbQuotaRepository) DeleteServiceData(ctx context.Context, service
 
 	_ = r.fallback.DeleteServiceData(ctx, serviceID)
 	return nil
+}
+
+func (r *dynamodbQuotaRepository) ListServices(ctx context.Context) ([]*entity.ServiceSummary, error) {
+	out, err := r.client.Query(ctx, &dynamodb.QueryInput{
+		TableName:              aws.String(r.tableName),
+		KeyConditionExpression: aws.String("pk = :pk"),
+		ExpressionAttributeValues: map[string]types.AttributeValue{
+			":pk": &types.AttributeValueMemberS{Value: entity.BuildServicesCatalogPK()},
+		},
+	})
+	if err != nil {
+		log.Printf("[WARN] DynamoDB Query for Services catalog failed, fallback to memory: %v", err)
+		return r.fallback.ListServices(ctx)
+	}
+
+	var results []*entity.ServiceSummary
+	for _, item := range out.Items {
+		var s entity.ServiceSummary
+		if err := attributevalue.UnmarshalMap(item, &s); err == nil && s.ServiceID != "" {
+			results = append(results, &s)
+		}
+	}
+
+	// カタログが空の場合の自己補正 (既存データの METADATA を Scan して自動バックフィル)
+	if len(results) == 0 {
+		scanOut, scanErr := r.client.Scan(ctx, &dynamodb.ScanInput{
+			TableName:        aws.String(r.tableName),
+			FilterExpression: aws.String("sk = :metadata AND begins_with(pk, :prefix)"),
+			ExpressionAttributeValues: map[string]types.AttributeValue{
+				":metadata": &types.AttributeValueMemberS{Value: "METADATA"},
+				":prefix":   &types.AttributeValueMemberS{Value: "SERVICE#"},
+			},
+		})
+		if scanErr == nil {
+			for _, item := range scanOut.Items {
+				var cfg entity.ServiceConfig
+				if err := attributevalue.UnmarshalMap(item, &cfg); err == nil && cfg.ServiceID != "" {
+					summary := &entity.ServiceSummary{
+						ServiceID:   cfg.ServiceID,
+						BillingType: cfg.BillingType,
+						CostLimit:   cfg.CostLimit,
+						UpdatedAt:   cfg.UpdatedAt,
+					}
+					results = append(results, summary)
+					// カタログに自動保存
+					catItem, _ := attributevalue.MarshalMap(summary)
+					if catItem != nil {
+						catItem["pk"] = &types.AttributeValueMemberS{Value: entity.BuildServicesCatalogPK()}
+						catItem["sk"] = &types.AttributeValueMemberS{Value: entity.BuildServicesCatalogSK(cfg.ServiceID)}
+						_, _ = r.client.PutItem(ctx, &dynamodb.PutItemInput{
+							TableName: aws.String(r.tableName),
+							Item:      catItem,
+						})
+					}
+				}
+			}
+		}
+	}
+
+	if len(results) == 0 {
+		return r.fallback.ListServices(ctx)
+	}
+	return results, nil
+}
+
+func (r *dynamodbQuotaRepository) ListTenants(ctx context.Context, serviceID string) ([]*entity.TenantSummary, error) {
+	out, err := r.client.Query(ctx, &dynamodb.QueryInput{
+		TableName:              aws.String(r.tableName),
+		KeyConditionExpression: aws.String("pk = :pk"),
+		ExpressionAttributeValues: map[string]types.AttributeValue{
+			":pk": &types.AttributeValueMemberS{Value: entity.BuildTenantsCatalogPK(serviceID)},
+		},
+	})
+	if err != nil {
+		log.Printf("[WARN] DynamoDB Query for Tenants catalog failed, fallback to memory: %v", err)
+		return r.fallback.ListTenants(ctx, serviceID)
+	}
+
+	var results []*entity.TenantSummary
+	for _, item := range out.Items {
+		var t entity.TenantSummary
+		if err := attributevalue.UnmarshalMap(item, &t); err == nil && t.TenantID != "" {
+			results = append(results, &t)
+		}
+	}
+
+	// カタログが空の場合の自己補正
+	if len(results) == 0 {
+		prefix := fmt.Sprintf("SVC#%s#TENANT#", serviceID)
+		scanOut, scanErr := r.client.Scan(ctx, &dynamodb.ScanInput{
+			TableName:        aws.String(r.tableName),
+			FilterExpression: aws.String("sk = :metadata AND begins_with(pk, :prefix)"),
+			ExpressionAttributeValues: map[string]types.AttributeValue{
+				":metadata": &types.AttributeValueMemberS{Value: "METADATA"},
+				":prefix":   &types.AttributeValueMemberS{Value: prefix},
+			},
+		})
+		if scanErr == nil {
+			for _, item := range scanOut.Items {
+				var cfg entity.TenantConfig
+				if err := attributevalue.UnmarshalMap(item, &cfg); err == nil && cfg.TenantID != "" {
+					summary := &entity.TenantSummary{
+						ServiceID:   cfg.ServiceID,
+						TenantID:    cfg.TenantID,
+						BillingType: cfg.BillingType,
+						CostLimit:   cfg.CostLimit,
+						UpdatedAt:   cfg.UpdatedAt,
+					}
+					results = append(results, summary)
+					// カタログに自動保存
+					catItem, _ := attributevalue.MarshalMap(summary)
+					if catItem != nil {
+						catItem["pk"] = &types.AttributeValueMemberS{Value: entity.BuildTenantsCatalogPK(serviceID)}
+						catItem["sk"] = &types.AttributeValueMemberS{Value: entity.BuildTenantsCatalogSK(cfg.TenantID)}
+						_, _ = r.client.PutItem(ctx, &dynamodb.PutItemInput{
+							TableName: aws.String(r.tableName),
+							Item:      catItem,
+						})
+					}
+				}
+			}
+		}
+	}
+
+	if len(results) == 0 {
+		return r.fallback.ListTenants(ctx, serviceID)
+	}
+	return results, nil
 }
 
 func (r *dynamodbQuotaRepository) Ping(ctx context.Context) error {
@@ -1223,4 +1422,39 @@ func (m *memoryQuotaRepository) DeleteServiceData(ctx context.Context, serviceID
 
 func (m *memoryQuotaRepository) Ping(ctx context.Context) error {
 	return nil
+}
+
+func (m *memoryQuotaRepository) ListServices(ctx context.Context) ([]*entity.ServiceSummary, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+
+	var list []*entity.ServiceSummary
+	for _, cfg := range m.serviceConfigs {
+		list = append(list, &entity.ServiceSummary{
+			ServiceID:   cfg.ServiceID,
+			BillingType: cfg.BillingType,
+			CostLimit:   cfg.CostLimit,
+			UpdatedAt:   cfg.UpdatedAt,
+		})
+	}
+	return list, nil
+}
+
+func (m *memoryQuotaRepository) ListTenants(ctx context.Context, serviceID string) ([]*entity.TenantSummary, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+
+	var list []*entity.TenantSummary
+	for _, cfg := range m.tenantConfigs {
+		if cfg.ServiceID == serviceID {
+			list = append(list, &entity.TenantSummary{
+				ServiceID:   cfg.ServiceID,
+				TenantID:    cfg.TenantID,
+				BillingType: cfg.BillingType,
+				CostLimit:   cfg.CostLimit,
+				UpdatedAt:   cfg.UpdatedAt,
+			})
+		}
+	}
+	return list, nil
 }

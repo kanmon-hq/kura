@@ -131,6 +131,12 @@ func (m *mockQuotaRepo) DeleteTenantData(ctx context.Context, serviceID, tenantI
 func (m *mockQuotaRepo) DeleteServiceData(ctx context.Context, serviceID string) error {
 	return nil
 }
+func (m *mockQuotaRepo) ListServices(ctx context.Context) ([]*entity.ServiceSummary, error) {
+	return nil, nil
+}
+func (m *mockQuotaRepo) ListTenants(ctx context.Context, serviceID string) ([]*entity.TenantSummary, error) {
+	return nil, nil
+}
 func (m *mockQuotaRepo) Ping(ctx context.Context) error {
 	return nil
 }

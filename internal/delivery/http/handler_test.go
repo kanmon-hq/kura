@@ -86,6 +86,12 @@ func (m *mockQuotaRepoForHealth) DeleteTenantData(ctx context.Context, serviceID
 func (m *mockQuotaRepoForHealth) DeleteServiceData(ctx context.Context, serviceID string) error {
 	return nil
 }
+func (m *mockQuotaRepoForHealth) ListServices(ctx context.Context) ([]*entity.ServiceSummary, error) {
+	return nil, nil
+}
+func (m *mockQuotaRepoForHealth) ListTenants(ctx context.Context, serviceID string) ([]*entity.TenantSummary, error) {
+	return nil, nil
+}
 func (m *mockQuotaRepoForHealth) Ping(ctx context.Context) error {
 	return m.pingErr
 }

@@ -57,6 +57,18 @@ func (m *mockAdminUseCase) ListNotifications(ctx context.Context, limit int) ([]
 	return nil, nil
 }
 
+func (m *mockAdminUseCase) ListServices(ctx context.Context) ([]*entity.ServiceSummary, error) {
+	return []*entity.ServiceSummary{
+		{ServiceID: "test-svc", CostLimit: 100, BillingType: "capped"},
+	}, nil
+}
+
+func (m *mockAdminUseCase) ListTenants(ctx context.Context, serviceID string) ([]*entity.TenantSummary, error) {
+	return []*entity.TenantSummary{
+		{ServiceID: serviceID, TenantID: "test-tenant", CostLimit: 50, BillingType: "capped"},
+	}, nil
+}
+
 // mockBatchUseCase は BatchUseCase のモック
 type mockBatchUseCase struct {
 	runMonthlyReportFn  func(ctx context.Context) error
@@ -471,6 +483,70 @@ func TestAdminHandler_DeleteService(t *testing.T) {
 
 		if rec.Code != http.StatusInternalServerError {
 			t.Errorf("Expected 500 Internal Server Error, got %d", rec.Code)
+		}
+	})
+}
+
+func TestAdminHandler_ListServices(t *testing.T) {
+	mockAdmin := &mockAdminUseCase{}
+	h := NewAdminHandler(mockAdmin, nil, "secret123")
+
+	t.Run("success", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodGet, "/v1/admin/services", nil)
+		req.Header.Set("Authorization", "Bearer secret123")
+		rec := httptest.NewRecorder()
+		h.ListServices(rec, req)
+
+		if rec.Code != http.StatusOK {
+			t.Fatalf("Expected 200 OK, got %d", rec.Code)
+		}
+		var resp map[string]any
+		_ = json.Unmarshal(rec.Body.Bytes(), &resp)
+		services, ok := resp["services"].([]any)
+		if !ok || len(services) != 1 {
+			t.Errorf("Unexpected services: %+v", resp)
+		}
+	})
+
+	t.Run("unauthorized", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodGet, "/v1/admin/services", nil)
+		rec := httptest.NewRecorder()
+		h.ListServices(rec, req)
+
+		if rec.Code != http.StatusUnauthorized {
+			t.Errorf("Expected 401 Unauthorized, got %d", rec.Code)
+		}
+	})
+}
+
+func TestAdminHandler_ListTenants(t *testing.T) {
+	mockAdmin := &mockAdminUseCase{}
+	h := NewAdminHandler(mockAdmin, nil, "secret123")
+
+	t.Run("success", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodGet, "/v1/admin/services/my-svc/tenants", nil)
+		req.SetPathValue("service_id", "my-svc")
+		req.Header.Set("Authorization", "Bearer secret123")
+		rec := httptest.NewRecorder()
+		h.ListTenants(rec, req)
+
+		if rec.Code != http.StatusOK {
+			t.Fatalf("Expected 200 OK, got %d", rec.Code)
+		}
+		var resp map[string]any
+		_ = json.Unmarshal(rec.Body.Bytes(), &resp)
+		if resp["service_id"] != "my-svc" {
+			t.Errorf("Unexpected service_id: %+v", resp)
+		}
+	})
+
+	t.Run("unauthorized", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodGet, "/v1/admin/services/my-svc/tenants", nil)
+		rec := httptest.NewRecorder()
+		h.ListTenants(rec, req)
+
+		if rec.Code != http.StatusUnauthorized {
+			t.Errorf("Expected 401 Unauthorized, got %d", rec.Code)
 		}
 	})
 }

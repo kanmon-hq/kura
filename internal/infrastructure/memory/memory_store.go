@@ -385,3 +385,39 @@ func (m *MemoryStore) Ping(ctx context.Context) error {
 	return nil
 }
 
+func (m *MemoryStore) ListServices(ctx context.Context) ([]*entity.ServiceSummary, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+
+	var list []*entity.ServiceSummary
+	for _, cfg := range m.serviceConfigs {
+		list = append(list, &entity.ServiceSummary{
+			ServiceID:   cfg.ServiceID,
+			BillingType: cfg.BillingType,
+			CostLimit:   cfg.CostLimit,
+			UpdatedAt:   cfg.UpdatedAt,
+		})
+	}
+	return list, nil
+}
+
+func (m *MemoryStore) ListTenants(ctx context.Context, serviceID string) ([]*entity.TenantSummary, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+
+	var list []*entity.TenantSummary
+	prefix := serviceID + "#"
+	for _, cfg := range m.tenantConfigs {
+		if cfg.ServiceID == serviceID || strings.HasPrefix(cfg.TenantID, prefix) {
+			list = append(list, &entity.TenantSummary{
+				ServiceID:   cfg.ServiceID,
+				TenantID:    cfg.TenantID,
+				BillingType: cfg.BillingType,
+				CostLimit:   cfg.CostLimit,
+				UpdatedAt:   cfg.UpdatedAt,
+			})
+		}
+	}
+	return list, nil
+}
+

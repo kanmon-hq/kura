@@ -850,4 +850,52 @@ func (s *CosmosStore) DeleteServiceData(ctx context.Context, serviceID string) e
 	return nil
 }
 
+func (s *CosmosStore) ListServices(ctx context.Context) ([]*entity.ServiceSummary, error) {
+	pager := s.container.NewQueryItemsPager("SELECT * FROM c WHERE c.type = 'service_config'", azcosmos.PartitionKey{}, nil)
+	var list []*entity.ServiceSummary
+	for pager.More() {
+		page, err := pager.NextPage(ctx)
+		if err != nil {
+			return nil, err
+		}
+		for _, bytes := range page.Items {
+			var doc ItemDoc
+			if err := json.Unmarshal(bytes, &doc); err == nil && doc.ServiceID != "" {
+				list = append(list, &entity.ServiceSummary{
+					ServiceID:   doc.ServiceID,
+					BillingType: doc.BillingType,
+					CostLimit:   doc.CostLimit,
+					UpdatedAt:   time.Unix(doc.UpdatedAt, 0).UTC(),
+				})
+			}
+		}
+	}
+	return list, nil
+}
+
+func (s *CosmosStore) ListTenants(ctx context.Context, serviceID string) ([]*entity.TenantSummary, error) {
+	pk := azcosmos.NewPartitionKeyString(fmt.Sprintf("CONFIG#%s", serviceID))
+	pager := s.container.NewQueryItemsPager("SELECT * FROM c WHERE c.type = 'tenant_config'", pk, nil)
+	var list []*entity.TenantSummary
+	for pager.More() {
+		page, err := pager.NextPage(ctx)
+		if err != nil {
+			return nil, err
+		}
+		for _, bytes := range page.Items {
+			var doc ItemDoc
+			if err := json.Unmarshal(bytes, &doc); err == nil && doc.TenantID != "" {
+				list = append(list, &entity.TenantSummary{
+					ServiceID:   doc.ServiceID,
+					TenantID:    doc.TenantID,
+					BillingType: doc.BillingType,
+					CostLimit:   doc.CostLimit,
+					UpdatedAt:   time.Unix(doc.UpdatedAt, 0).UTC(),
+				})
+			}
+		}
+	}
+	return list, nil
+}
+
 

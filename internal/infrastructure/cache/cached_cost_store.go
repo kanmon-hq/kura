@@ -462,3 +462,11 @@ func (c *CachedCostStore) Close() error {
 	}
 	return c.Flush(context.Background())
 }
+
+func (c *CachedCostStore) ListServices(ctx context.Context) ([]*entity.ServiceSummary, error) {
+	return c.underlying.ListServices(ctx)
+}
+
+func (c *CachedCostStore) ListTenants(ctx context.Context, serviceID string) ([]*entity.TenantSummary, error) {
+	return c.underlying.ListTenants(ctx, serviceID)
+}

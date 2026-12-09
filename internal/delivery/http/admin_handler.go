@@ -222,4 +222,69 @@ func (h *AdminHandler) DeleteService(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// ListServices は登録済みサービス一覧を取得する (GET /v1/admin/services)
+func (h *AdminHandler) ListServices(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		WriteError(w, entity.NewStandardError(http.StatusMethodNotAllowed, entity.ErrorTypeInvalidRequest, "Method not allowed", ""))
+		return
+	}
+
+	if !h.verifyAdminAuth(r) {
+		WriteError(w, entity.NewStandardError(http.StatusUnauthorized, entity.ErrorTypeUnauthorized, "Invalid or missing admin API key", "admin_unauthorized"))
+		return
+	}
+
+	services, err := h.adminUseCase.ListServices(r.Context())
+	if err != nil {
+		WriteError(w, entity.NewStandardError(http.StatusInternalServerError, entity.ErrorTypeInternalError, err.Error(), ""))
+		return
+	}
+
+	if services == nil {
+		services = []*entity.ServiceSummary{}
+	}
+
+	WriteJSON(w, http.StatusOK, map[string]any{
+		"services": services,
+	})
+}
+
+// ListTenants は指定サービス配下の登録済みテナント一覧を取得する (GET /v1/admin/services/{service_id}/tenants)
+func (h *AdminHandler) ListTenants(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		WriteError(w, entity.NewStandardError(http.StatusMethodNotAllowed, entity.ErrorTypeInvalidRequest, "Method not allowed", ""))
+		return
+	}
+
+	if !h.verifyAdminAuth(r) {
+		WriteError(w, entity.NewStandardError(http.StatusUnauthorized, entity.ErrorTypeUnauthorized, "Invalid or missing admin API key", "admin_unauthorized"))
+		return
+	}
+
+	serviceID := r.PathValue("service_id")
+	if serviceID == "" {
+		serviceID = r.URL.Query().Get("service_id")
+	}
+
+	if serviceID == "" {
+		WriteError(w, entity.NewStandardError(http.StatusBadRequest, entity.ErrorTypeInvalidRequest, "service_id is required", ""))
+		return
+	}
+
+	tenants, err := h.adminUseCase.ListTenants(r.Context(), serviceID)
+	if err != nil {
+		WriteError(w, entity.NewStandardError(http.StatusInternalServerError, entity.ErrorTypeInternalError, err.Error(), ""))
+		return
+	}
+
+	if tenants == nil {
+		tenants = []*entity.TenantSummary{}
+	}
+
+	WriteJSON(w, http.StatusOK, map[string]any{
+		"service_id": serviceID,
+		"tenants":    tenants,
+	})
+}
+
 

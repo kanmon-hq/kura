@@ -58,6 +58,12 @@ func (m *mockCostUsageStore) DeleteTenantData(ctx context.Context, serviceID, te
 func (m *mockCostUsageStore) DeleteServiceData(ctx context.Context, serviceID string) error {
 	return nil
 }
+func (m *mockCostUsageStore) ListServices(ctx context.Context) ([]*entity.ServiceSummary, error) {
+	return nil, nil
+}
+func (m *mockCostUsageStore) ListTenants(ctx context.Context, serviceID string) ([]*entity.TenantSummary, error) {
+	return nil, nil
+}
 func (m *mockCostUsageStore) Ping(ctx context.Context) error {
 	return nil
 }

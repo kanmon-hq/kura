@@ -236,7 +236,31 @@ type AdminDeleteServiceOutput struct {
 	} `doc:"サービス削除結果"`
 }
 
+// AdminListServicesInput は登録サービス一覧取得入力型
+type AdminListServicesInput struct {
+	Authorization string `header:"Authorization" doc:"管理者用マスター API キー (Bearer 形式)" example:"Bearer sk-admin-master-key"`
+}
 
+// AdminListServicesOutput は登録サービス一覧取得出力型
+type AdminListServicesOutput struct {
+	Body struct {
+		Services []*entity.ServiceSummary `json:"services" doc:"登録サービス一覧"`
+	}
+}
+
+// AdminListTenantsInput は指定サービス配下の登録テナント一覧取得入力型
+type AdminListTenantsInput struct {
+	Authorization string `header:"Authorization" doc:"管理者用マスター API キー (Bearer 形式)" example:"Bearer sk-admin-master-key"`
+	ServiceID     string `path:"service_id" doc:"サービス識別子" required:"true" example:"payment-service"`
+}
+
+// AdminListTenantsOutput は指定サービス配下の登録テナント一覧取得出力型
+type AdminListTenantsOutput struct {
+	Body struct {
+		ServiceID string                 `json:"service_id" example:"payment-service" doc:"対象サービス識別子"`
+		Tenants   []*entity.TenantSummary `json:"tenants" doc:"登録テナント一覧"`
+	}
+}
 
 // verifyAdmin は管理者キーの適合性を検証する
 func verifyAdmin(adminHandler *AdminHandler, authHeader string) bool {
@@ -725,6 +749,71 @@ func SetupHumaAPI(
 		out.Body.Status = "ok"
 		out.Body.Message = "Service data deleted successfully"
 		out.Body.ServiceID = input.ServiceID
+		return out, nil
+	})
+
+	// 13. GET /v1/admin/services
+	huma.Register(api, huma.Operation{
+		OperationID: "list-services",
+		Method:      http.MethodGet,
+		Path:        "/v1/admin/services",
+		Summary:     "登録サービス一覧取得",
+		Description: "登録・上限設定されている全サービスの一覧と親枠設定サマリを取得する。",
+		Tags:        []string{"管理者向け API (Admin)"},
+		Security: []map[string][]string{
+			{"AdminAuth": {}},
+		},
+	}, func(ctx context.Context, input *AdminListServicesInput) (*AdminListServicesOutput, error) {
+		if !verifyAdmin(adminHandler, input.Authorization) {
+			return nil, huma.Error401Unauthorized("Invalid or missing admin API key")
+		}
+		if adminHandler == nil || adminHandler.UseCase() == nil {
+			return nil, huma.Error500InternalServerError("Admin usecase not configured")
+		}
+
+		services, err := adminHandler.UseCase().ListServices(ctx)
+		if err != nil {
+			return nil, huma.Error500InternalServerError("Failed to list services: " + err.Error())
+		}
+		if services == nil {
+			services = []*entity.ServiceSummary{}
+		}
+
+		out := &AdminListServicesOutput{}
+		out.Body.Services = services
+		return out, nil
+	})
+
+	// 14. GET /v1/admin/services/{service_id}/tenants
+	huma.Register(api, huma.Operation{
+		OperationID: "list-service-tenants",
+		Method:      http.MethodGet,
+		Path:        "/v1/admin/services/{service_id}/tenants",
+		Summary:     "サービス配下テナント一覧取得",
+		Description: "指定サービス配下に登録・上限設定されている全テナントの一覧と個別枠設定サマリを取得する。",
+		Tags:        []string{"管理者向け API (Admin)"},
+		Security: []map[string][]string{
+			{"AdminAuth": {}},
+		},
+	}, func(ctx context.Context, input *AdminListTenantsInput) (*AdminListTenantsOutput, error) {
+		if !verifyAdmin(adminHandler, input.Authorization) {
+			return nil, huma.Error401Unauthorized("Invalid or missing admin API key")
+		}
+		if adminHandler == nil || adminHandler.UseCase() == nil {
+			return nil, huma.Error500InternalServerError("Admin usecase not configured")
+		}
+
+		tenants, err := adminHandler.UseCase().ListTenants(ctx, input.ServiceID)
+		if err != nil {
+			return nil, huma.Error500InternalServerError("Failed to list tenants: " + err.Error())
+		}
+		if tenants == nil {
+			tenants = []*entity.TenantSummary{}
+		}
+
+		out := &AdminListTenantsOutput{}
+		out.Body.ServiceID = input.ServiceID
+		out.Body.Tenants = tenants
 		return out, nil
 	})
 
