@@ -137,7 +137,7 @@ func TestE2E_ContractVerification(t *testing.T) {
 	// 3. Admin API 認証契約 (401 / 200 - C-5)
 	t.Run("E2E 3: Admin API Authentication", func(t *testing.T) {
 		// 3-1: 不正な Admin キー -> 401
-		reqInvalid, _ := http.NewRequest(http.MethodGet, baseURL+"/v1/admin/services/e2e-svc/usage", nil)
+		reqInvalid, _ := http.NewRequest(http.MethodGet, baseURL+"/v1/admin/usage?service_id=e2e-svc", nil)
 		reqInvalid.Header.Set("Authorization", "Bearer invalid-admin-key")
 		resInvalid, err := client.Do(reqInvalid)
 		if err != nil {
@@ -149,7 +149,7 @@ func TestE2E_ContractVerification(t *testing.T) {
 		}
 
 		// 3-2: 正しい Admin キー -> 200 または 404 (データ未存在)
-		reqValid, _ := http.NewRequest(http.MethodGet, baseURL+"/v1/admin/services/e2e-svc/usage", nil)
+		reqValid, _ := http.NewRequest(http.MethodGet, baseURL+"/v1/admin/usage?service_id=e2e-svc", nil)
 		reqValid.Header.Set("Authorization", "Bearer "+adminKey)
 		resValid, err := client.Do(reqValid)
 		if err != nil {
