@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/danielgtaylor/huma/v2/adapters/humago"
@@ -205,7 +206,6 @@ type AdminListNotificationsOutput struct {
 // AdminDeleteTenantInput はテナントデータ物理削除入力型
 type AdminDeleteTenantInput struct {
 	Authorization string `header:"Authorization" doc:"管理者用マスター API キー (Bearer 形式)" example:"Bearer sk-admin-master-key"`
-	GatewaySecret string `header:"X-Gateway-Secret" doc:"ゲートウェイ共有シークレット (GATEWAY_SHARED_SECRET)" example:"gw_secret_abcdef1234567890abcdef1234567890"`
 	ServiceID     string `path:"service_id" doc:"サービス識別子" required:"true" example:"payment-service"`
 	TenantID      string `path:"tenant_id" doc:"削除対象テナント識別子" required:"true" example:"tenant-corp-a"`
 }
@@ -223,7 +223,6 @@ type AdminDeleteTenantOutput struct {
 // AdminDeleteServiceInput はサービスデータ物理削除入力型
 type AdminDeleteServiceInput struct {
 	Authorization string `header:"Authorization" doc:"管理者用マスター API キー (Bearer 形式)" example:"Bearer sk-admin-master-key"`
-	GatewaySecret string `header:"X-Gateway-Secret" doc:"ゲートウェイ共有シークレット (GATEWAY_SHARED_SECRET)" example:"gw_secret_abcdef1234567890abcdef1234567890"`
 	ServiceID     string `path:"service_id" doc:"削除対象サービス識別子" required:"true" example:"payment-service"`
 }
 
@@ -262,6 +261,29 @@ type AdminListTenantsOutput struct {
 	}
 }
 
+// ServiceUsageInput はサービス向け月次利用実績取得入力型
+type ServiceUsageInput struct {
+	GatewaySecret string `header:"X-Gateway-Secret" doc:"ゲートウェイ共有シークレット (GATEWAY_SHARED_SECRET)" example:"gw_secret_abcdef1234567890abcdef1234567890"`
+	ServiceID     string `header:"X-Service-ID" doc:"呼び出し元サービス識別子" required:"true" example:"payment-service"`
+	TenantID      string `header:"X-Tenant-ID" doc:"テナント識別子 (指定時はサービス全体実績へのアクセスを拒絶)"`
+	Month         string `query:"month" doc:"対象月 (YYYY-MM形式、省略時は当月)" example:"2026-09"`
+}
+
+// ServiceListTenantsInput はサービス向け配下テナント一覧取得入力型
+type ServiceListTenantsInput struct {
+	GatewaySecret string `header:"X-Gateway-Secret" doc:"ゲートウェイ共有シークレット (GATEWAY_SHARED_SECRET)" example:"gw_secret_abcdef1234567890abcdef1234567890"`
+	ServiceID     string `header:"X-Service-ID" doc:"呼び出し元サービス識別子" required:"true" example:"payment-service"`
+	TenantID      string `header:"X-Tenant-ID" doc:"テナント識別子 (指定時は他テナント一覧へのアクセスを拒絶)"`
+}
+
+// ServiceDeleteTenantInput はサービス向けテナント物理削除入力型
+type ServiceDeleteTenantInput struct {
+	GatewaySecret string `header:"X-Gateway-Secret" doc:"ゲートウェイ共有シークレット (GATEWAY_SHARED_SECRET)" example:"gw_secret_abcdef1234567890abcdef1234567890"`
+	ServiceID     string `header:"X-Service-ID" doc:"呼び出し元サービス識別子" required:"true" example:"payment-service"`
+	TenantID      string `header:"X-Tenant-ID" doc:"テナント識別子 (指定時はパスパラメータ tenant_id と完全一致が必要)"`
+	TargetTenant  string `path:"tenant_id" doc:"削除対象テナント識別子" required:"true" example:"tenant-corp-a"`
+}
+
 // verifyAdmin は管理者キーの適合性を検証する
 func verifyAdmin(adminHandler *AdminHandler, authHeader string) bool {
 	if adminHandler == nil {
@@ -271,6 +293,18 @@ func verifyAdmin(adminHandler *AdminHandler, authHeader string) bool {
 		return true
 	}
 	return false
+}
+
+// verifyServiceGateway はサービス向け API のゲートウェイ共有シークレットを検証する
+func verifyServiceGateway(authMiddleware *AuthMiddleware, gatewaySecret string) bool {
+	if authMiddleware == nil {
+		return false
+	}
+	cfg := authMiddleware.GatewayAuthConfig()
+	if cfg.InsecureNoAuth {
+		return true
+	}
+	return VerifyGatewaySecret(gatewaySecret, cfg.SharedSecret, cfg.SharedSecretPrevious)
 }
 
 // SetupHumaAPI は Huma v2 を初期化し、OpenAPI 3.1 仕様書および Scalar ドキュメントを自動登録する
@@ -528,6 +562,128 @@ func SetupHumaAPI(
 		return nil, nil
 	})
 
+	// 3-2. GET /v1/service/usage (サービス向け: 自サービスの月次利用実績取得)
+	huma.Register(api, huma.Operation{
+		OperationID: "get-service-usage",
+		Method:      http.MethodGet,
+		Path:        "/v1/service/usage",
+		Summary:     "サービス別月次利用実績の取得 (サービス向け)",
+		Description: "X-Service-ID ヘッダーで識別された自サービスの当月（または指定月）のトークン累計消費量、推定コスト、モデル別・テナント別内訳を取得する。X-Tenant-ID が付与されたテナントスコープのリクエストは 403 で拒絶される。",
+		Tags:        []string{"サービス向け API"},
+		Security: []map[string][]string{
+			{"GatewayAuth": {}, "TenantAuth": {}},
+		},
+	}, func(ctx context.Context, input *ServiceUsageInput) (*AdminUsageOutput, error) {
+		if !verifyServiceGateway(authMiddleware, input.GatewaySecret) {
+			return nil, huma.Error401Unauthorized("Invalid or missing gateway secret")
+		}
+		serviceID := strings.TrimSpace(input.ServiceID)
+		if serviceID == "" {
+			return nil, huma.Error400BadRequest("X-Service-ID header is required")
+		}
+		if strings.TrimSpace(input.TenantID) != "" {
+			return nil, huma.Error403Forbidden("Tenant-scoped requests cannot access service-wide usage; use GET /v1/usage instead")
+		}
+		if adminHandler == nil || adminHandler.UseCase() == nil {
+			return nil, huma.Error500InternalServerError("Admin usecase not configured")
+		}
+
+		report, err := adminHandler.UseCase().GetMonthlyUsage(ctx, serviceID, input.Month)
+		if err != nil {
+			return nil, huma.Error400BadRequest(err.Error())
+		}
+		if report == nil {
+			report = &entity.ServiceMonthlyReport{
+				ServiceID: serviceID,
+				Month:     input.Month,
+			}
+		}
+		return &AdminUsageOutput{Body: *report}, nil
+	})
+
+	// 3-3. GET /v1/service/tenants (サービス向け: 自サービス配下のテナント一覧取得)
+	huma.Register(api, huma.Operation{
+		OperationID: "list-service-tenants-self",
+		Method:      http.MethodGet,
+		Path:        "/v1/service/tenants",
+		Summary:     "サービス配下テナント一覧取得 (サービス向け)",
+		Description: "X-Service-ID ヘッダーで識別された自サービス配下に登録されている全テナントの一覧と個別枠設定サマリを取得する。X-Tenant-ID が付与されたテナントスコープのリクエストは 403 で拒絶される。",
+		Tags:        []string{"サービス向け API"},
+		Security: []map[string][]string{
+			{"GatewayAuth": {}, "TenantAuth": {}},
+		},
+	}, func(ctx context.Context, input *ServiceListTenantsInput) (*AdminListTenantsOutput, error) {
+		if !verifyServiceGateway(authMiddleware, input.GatewaySecret) {
+			return nil, huma.Error401Unauthorized("Invalid or missing gateway secret")
+		}
+		serviceID := strings.TrimSpace(input.ServiceID)
+		if serviceID == "" {
+			return nil, huma.Error400BadRequest("X-Service-ID header is required")
+		}
+		if strings.TrimSpace(input.TenantID) != "" {
+			return nil, huma.Error403Forbidden("Tenant-scoped requests cannot list service tenants")
+		}
+		if adminHandler == nil || adminHandler.UseCase() == nil {
+			return nil, huma.Error500InternalServerError("Admin usecase not configured")
+		}
+
+		tenants, err := adminHandler.UseCase().ListTenants(ctx, serviceID)
+		if err != nil {
+			return nil, huma.Error500InternalServerError("Failed to list tenants: " + err.Error())
+		}
+		if tenants == nil {
+			tenants = []*entity.TenantSummary{}
+		}
+
+		out := &AdminListTenantsOutput{}
+		out.Body.ServiceID = serviceID
+		out.Body.Tenants = tenants
+		return out, nil
+	})
+
+	// 3-4. DELETE /v1/service/tenants/{tenant_id} (サービス向け: 自サービス配下のテナント物理削除)
+	huma.Register(api, huma.Operation{
+		OperationID: "delete-service-tenant-data",
+		Method:      http.MethodDelete,
+		Path:        "/v1/service/tenants/{tenant_id}",
+		Summary:     "テナント全データの物理削除 (サービス向け)",
+		Description: "テナント解約時などに、X-Service-ID ヘッダーで識別された自サービス配下の指定テナントの全設定・月次利用実績・カウンターを物理削除する。X-Tenant-ID ヘッダーが指定されている場合はパスパラメータ tenant_id と完全一致する必要があり、不一致時は 403 Forbidden で即座に拒絶される。",
+		Tags:        []string{"サービス向け API"},
+		Security: []map[string][]string{
+			{"GatewayAuth": {}, "TenantAuth": {}},
+		},
+	}, func(ctx context.Context, input *ServiceDeleteTenantInput) (*AdminDeleteTenantOutput, error) {
+		if !verifyServiceGateway(authMiddleware, input.GatewaySecret) {
+			return nil, huma.Error401Unauthorized("Invalid or missing gateway secret")
+		}
+		serviceID := strings.TrimSpace(input.ServiceID)
+		if serviceID == "" {
+			return nil, huma.Error400BadRequest("X-Service-ID header is required")
+		}
+		headerTenantID := strings.TrimSpace(input.TenantID)
+		targetTenantID := strings.TrimSpace(input.TargetTenant)
+		if targetTenantID == "" {
+			return nil, huma.Error400BadRequest("tenant_id path parameter is required")
+		}
+		if headerTenantID != "" && headerTenantID != targetTenantID {
+			return nil, huma.Error403Forbidden("X-Tenant-ID header does not match target tenant_id")
+		}
+		if adminHandler == nil || adminHandler.UseCase() == nil {
+			return nil, huma.Error500InternalServerError("Admin usecase not configured")
+		}
+
+		if err := adminHandler.UseCase().DeleteTenant(ctx, serviceID, targetTenantID); err != nil {
+			return nil, huma.Error500InternalServerError("Failed to delete tenant: " + err.Error())
+		}
+
+		out := &AdminDeleteTenantOutput{}
+		out.Body.Status = "ok"
+		out.Body.Message = "Tenant data deleted successfully"
+		out.Body.ServiceID = serviceID
+		out.Body.TenantID = targetTenantID
+		return out, nil
+	})
+
 	// 4. GET /v1/admin/usage
 	huma.Register(api, huma.Operation{
 		OperationID: "get-admin-usage",
@@ -685,20 +841,14 @@ func SetupHumaAPI(
 		Method:      http.MethodDelete,
 		Path:        "/v1/admin/services/{service_id}/tenants/{tenant_id}",
 		Summary:     "テナント全データの物理削除",
-		Description: "テナント解約時などに、指定された service_id および tenant_id に紐づく全設定・月次利用実績・カウンターデータを物理削除する。冪等性を持ち、存在しない場合も成功を返す。",
+		Description: "テナント解約時などに、指定された service_id および tenant_id に紐づく全設定・月次利用実績・カウンターデータを物理削除する（管理者専用）。冪等性を持ち、存在しない場合も成功を返す。",
 		Tags:        []string{"管理者向け API (Admin)"},
 		Security: []map[string][]string{
 			{"AdminAuth": {}},
-			{"GatewayAuth": {}},
 		},
 	}, func(ctx context.Context, input *AdminDeleteTenantInput) (*AdminDeleteTenantOutput, error) {
-		isAdmin := verifyAdmin(adminHandler, input.Authorization)
-		isGateway := false
-		if authMiddleware != nil {
-			isGateway = VerifyGatewaySecret(input.GatewaySecret, authMiddleware.GatewayAuthConfig().SharedSecret, authMiddleware.GatewayAuthConfig().SharedSecretPrevious)
-		}
-		if !isAdmin && !isGateway {
-			return nil, huma.Error401Unauthorized("Invalid or missing admin API key or gateway secret")
+		if !verifyAdmin(adminHandler, input.Authorization) {
+			return nil, huma.Error401Unauthorized("Invalid or missing admin API key")
 		}
 		if adminHandler == nil || adminHandler.UseCase() == nil {
 			return nil, huma.Error500InternalServerError("Admin usecase not configured")
@@ -722,20 +872,14 @@ func SetupHumaAPI(
 		Method:      http.MethodDelete,
 		Path:        "/v1/admin/services/{service_id}",
 		Summary:     "サービス全データの物理削除",
-		Description: "サービス解約時などに、指定された service_id に紐づくサービス設定マスター、カウンター、および配下の全テナント利用実績を一括で物理削除する。冪等性を持ち、存在しない場合も成功を返す。",
+		Description: "サービス解約時などに、指定された service_id に紐づくサービス設定マスター、カウンター、および配下の全テナント利用実績を一括で物理削除する（管理者専用）。冪等性を持ち、存在しない場合も成功を返す。",
 		Tags:        []string{"管理者向け API (Admin)"},
 		Security: []map[string][]string{
 			{"AdminAuth": {}},
-			{"GatewayAuth": {}},
 		},
 	}, func(ctx context.Context, input *AdminDeleteServiceInput) (*AdminDeleteServiceOutput, error) {
-		isAdmin := verifyAdmin(adminHandler, input.Authorization)
-		isGateway := false
-		if authMiddleware != nil {
-			isGateway = VerifyGatewaySecret(input.GatewaySecret, authMiddleware.GatewayAuthConfig().SharedSecret, authMiddleware.GatewayAuthConfig().SharedSecretPrevious)
-		}
-		if !isAdmin && !isGateway {
-			return nil, huma.Error401Unauthorized("Invalid or missing admin API key or gateway secret")
+		if !verifyAdmin(adminHandler, input.Authorization) {
+			return nil, huma.Error401Unauthorized("Invalid or missing admin API key")
 		}
 		if adminHandler == nil || adminHandler.UseCase() == nil {
 			return nil, huma.Error500InternalServerError("Admin usecase not configured")

@@ -40,7 +40,7 @@ func resolveAdminKey() string {
 		}
 	}
 
-	return "adm_master_key_secret_12345"
+	return ""
 }
 
 // resolveGatewaySecret はテスト実行時のゲートウェイ共有シークレットを解決する
@@ -71,7 +71,7 @@ func resolveGatewaySecret() string {
 		}
 	}
 
-	return "gw_secret_current_v2_202610"
+	return ""
 }
 
 // TestE2E_ContractVerification
@@ -85,6 +85,9 @@ func TestE2E_ContractVerification(t *testing.T) {
 
 	adminKey := resolveAdminKey()
 	gwSecret := resolveGatewaySecret()
+	if adminKey == "" {
+		t.Skip("Skipping E2E contract test: E2E_ADMIN_KEY / ADMIN_API_KEY is not configured")
+	}
 
 	client := &http.Client{
 		Timeout: 5 * time.Second,

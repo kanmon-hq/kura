@@ -228,18 +228,18 @@ func TestSetupHumaAPI_DeleteTenant(t *testing.T) {
 		t.Errorf("expected deleted tenant svc-alpha/tenant-bravo, got %s", deletedTenant)
 	}
 
-	// 2. GatewaySecret で削除 (C-4 連携用)
+	// 2. GatewaySecret 単体では管理者エンドポイントは 401 拒絶（サービス向けは DELETE /v1/service/tenants/{tenant_id} を使用）
 	deletedTenant = ""
 	reqGW := httptest.NewRequest(http.MethodDelete, "/v1/admin/services/svc-gamma/tenants/tenant-delta", nil)
 	reqGW.Header.Set("X-Gateway-Secret", "gw-secret-val")
 	recGW := httptest.NewRecorder()
 	mux.ServeHTTP(recGW, reqGW)
 
-	if recGW.Code != http.StatusOK {
-		t.Fatalf("expected 200 OK with gateway secret, got %d (body: %s)", recGW.Code, recGW.Body.String())
+	if recGW.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 Unauthorized with gateway secret only on admin endpoint, got %d (body: %s)", recGW.Code, recGW.Body.String())
 	}
-	if deletedTenant != "svc-gamma/tenant-delta" {
-		t.Errorf("expected deleted tenant svc-gamma/tenant-delta, got %s", deletedTenant)
+	if deletedTenant != "" {
+		t.Errorf("expected no tenant deletion on unauthorized admin call, got %s", deletedTenant)
 	}
 
 	// 3. 認証なしは 401
@@ -281,18 +281,18 @@ func TestSetupHumaAPI_DeleteService(t *testing.T) {
 		t.Errorf("expected deleted service svc-alpha, got %s", deletedService)
 	}
 
-	// 2. GatewaySecret で削除 (C-4 連携用)
+	// 2. GatewaySecret 単体ではサービス全体削除不可（管理者権限のみ許可 -> 401）
 	deletedService = ""
 	reqGW := httptest.NewRequest(http.MethodDelete, "/v1/admin/services/svc-gamma", nil)
 	reqGW.Header.Set("X-Gateway-Secret", "gw-secret-val")
 	recGW := httptest.NewRecorder()
 	mux.ServeHTTP(recGW, reqGW)
 
-	if recGW.Code != http.StatusOK {
-		t.Fatalf("expected 200 OK with gateway secret, got %d (body: %s)", recGW.Code, recGW.Body.String())
+	if recGW.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 Unauthorized for service deletion via gateway secret, got %d (body: %s)", recGW.Code, recGW.Body.String())
 	}
-	if deletedService != "svc-gamma" {
-		t.Errorf("expected deleted service svc-gamma, got %s", deletedService)
+	if deletedService != "" {
+		t.Errorf("expected no service deletion, got %s", deletedService)
 	}
 
 	// 3. 認証なしは 401
@@ -302,6 +302,127 @@ func TestSetupHumaAPI_DeleteService(t *testing.T) {
 
 	if recNoAuth.Code != http.StatusUnauthorized {
 		t.Errorf("expected 401 Unauthorized without credentials, got %d", recNoAuth.Code)
+	}
+}
+
+func TestSetupHumaAPI_ServiceScopedEndpoints(t *testing.T) {
+	mux := http.NewServeMux()
+	deletedTenant := ""
+	mockAdmin := &mockAdminUseCase{
+		deleteTenantFn: func(ctx context.Context, serviceID, tenantID string) error {
+			deletedTenant = serviceID + "/" + tenantID
+			return nil
+		},
+	}
+	adminHandler := NewAdminHandler(mockAdmin, nil, "admin-secret-key")
+	authMW := NewAuthMiddleware(nil, GatewayAuthConfig{
+		SharedSecret: "gw-secret-val",
+	})
+
+	SetupHumaAPI(mux, nil, authMW, adminHandler, "", "")
+
+	// 1. GET /v1/service/usage: サービス権限 (X-Service-ID のみ) -> 200
+	reqUsage := httptest.NewRequest(http.MethodGet, "/v1/service/usage?month=2026-12", nil)
+	reqUsage.Header.Set("X-Gateway-Secret", "gw-secret-val")
+	reqUsage.Header.Set("X-Service-ID", "svc-alpha")
+	recUsage := httptest.NewRecorder()
+	mux.ServeHTTP(recUsage, reqUsage)
+	if recUsage.Code != http.StatusOK {
+		t.Fatalf("GET /v1/service/usage expected 200, got %d (body: %s)", recUsage.Code, recUsage.Body.String())
+	}
+
+	// 1-2. GET /v1/service/usage: X-Tenant-ID 付き -> 403 Forbidden
+	reqUsageTenant := httptest.NewRequest(http.MethodGet, "/v1/service/usage", nil)
+	reqUsageTenant.Header.Set("X-Gateway-Secret", "gw-secret-val")
+	reqUsageTenant.Header.Set("X-Service-ID", "svc-alpha")
+	reqUsageTenant.Header.Set("X-Tenant-ID", "tenant-1")
+	recUsageTenant := httptest.NewRecorder()
+	mux.ServeHTTP(recUsageTenant, reqUsageTenant)
+	if recUsageTenant.Code != http.StatusForbidden {
+		t.Errorf("GET /v1/service/usage with X-Tenant-ID expected 403, got %d", recUsageTenant.Code)
+	}
+
+	// 1-3. GET /v1/service/usage: ゲートウェイシークレット不正 -> 401
+	reqUsageNoAuth := httptest.NewRequest(http.MethodGet, "/v1/service/usage", nil)
+	reqUsageNoAuth.Header.Set("X-Service-ID", "svc-alpha")
+	recUsageNoAuth := httptest.NewRecorder()
+	mux.ServeHTTP(recUsageNoAuth, reqUsageNoAuth)
+	if recUsageNoAuth.Code != http.StatusUnauthorized {
+		t.Errorf("GET /v1/service/usage without secret expected 401, got %d", recUsageNoAuth.Code)
+	}
+
+	// 2. GET /v1/service/tenants: サービス権限 -> 200
+	reqTenants := httptest.NewRequest(http.MethodGet, "/v1/service/tenants", nil)
+	reqTenants.Header.Set("X-Gateway-Secret", "gw-secret-val")
+	reqTenants.Header.Set("X-Service-ID", "svc-alpha")
+	recTenants := httptest.NewRecorder()
+	mux.ServeHTTP(recTenants, reqTenants)
+	if recTenants.Code != http.StatusOK {
+		t.Fatalf("GET /v1/service/tenants expected 200, got %d (body: %s)", recTenants.Code, recTenants.Body.String())
+	}
+
+	// 2-2. GET /v1/service/tenants: X-Tenant-ID 付き -> 403 Forbidden
+	reqTenantsAsTenant := httptest.NewRequest(http.MethodGet, "/v1/service/tenants", nil)
+	reqTenantsAsTenant.Header.Set("X-Gateway-Secret", "gw-secret-val")
+	reqTenantsAsTenant.Header.Set("X-Service-ID", "svc-alpha")
+	reqTenantsAsTenant.Header.Set("X-Tenant-ID", "tenant-1")
+	recTenantsAsTenant := httptest.NewRecorder()
+	mux.ServeHTTP(recTenantsAsTenant, reqTenantsAsTenant)
+	if recTenantsAsTenant.Code != http.StatusForbidden {
+		t.Errorf("GET /v1/service/tenants with X-Tenant-ID expected 403, got %d", recTenantsAsTenant.Code)
+	}
+
+	// 3-1. DELETE /v1/service/tenants/{tenant_id}: サービス権限 (X-Tenant-ID なし) -> 200
+	deletedTenant = ""
+	reqDelSvc := httptest.NewRequest(http.MethodDelete, "/v1/service/tenants/tenant-bravo", nil)
+	reqDelSvc.Header.Set("X-Gateway-Secret", "gw-secret-val")
+	reqDelSvc.Header.Set("X-Service-ID", "svc-alpha")
+	recDelSvc := httptest.NewRecorder()
+	mux.ServeHTTP(recDelSvc, reqDelSvc)
+	if recDelSvc.Code != http.StatusOK {
+		t.Fatalf("DELETE /v1/service/tenants/tenant-bravo (service-level) expected 200, got %d (body: %s)", recDelSvc.Code, recDelSvc.Body.String())
+	}
+	if deletedTenant != "svc-alpha/tenant-bravo" {
+		t.Errorf("expected deleted svc-alpha/tenant-bravo, got %s", deletedTenant)
+	}
+
+	// 3-2. DELETE /v1/service/tenants/{tenant_id}: テナント権限で自身と一致 -> 200
+	deletedTenant = ""
+	reqDelSelf := httptest.NewRequest(http.MethodDelete, "/v1/service/tenants/tenant-self", nil)
+	reqDelSelf.Header.Set("X-Gateway-Secret", "gw-secret-val")
+	reqDelSelf.Header.Set("X-Service-ID", "svc-alpha")
+	reqDelSelf.Header.Set("X-Tenant-ID", "tenant-self")
+	recDelSelf := httptest.NewRecorder()
+	mux.ServeHTTP(recDelSelf, reqDelSelf)
+	if recDelSelf.Code != http.StatusOK {
+		t.Fatalf("DELETE /v1/service/tenants/tenant-self (matching X-Tenant-ID) expected 200, got %d (body: %s)", recDelSelf.Code, recDelSelf.Body.String())
+	}
+	if deletedTenant != "svc-alpha/tenant-self" {
+		t.Errorf("expected deleted svc-alpha/tenant-self, got %s", deletedTenant)
+	}
+
+	// 3-3. DELETE /v1/service/tenants/{tenant_id}: テナント権限で別テナントを指定 -> 403 Forbidden (Fail-Fast)
+	deletedTenant = ""
+	reqDelConflict := httptest.NewRequest(http.MethodDelete, "/v1/service/tenants/tenant-victim", nil)
+	reqDelConflict.Header.Set("X-Gateway-Secret", "gw-secret-val")
+	reqDelConflict.Header.Set("X-Service-ID", "svc-alpha")
+	reqDelConflict.Header.Set("X-Tenant-ID", "tenant-attacker")
+	recDelConflict := httptest.NewRecorder()
+	mux.ServeHTTP(recDelConflict, reqDelConflict)
+	if recDelConflict.Code != http.StatusForbidden {
+		t.Fatalf("DELETE /v1/service/tenants/tenant-victim with mismatched X-Tenant-ID expected 403, got %d", recDelConflict.Code)
+	}
+	if deletedTenant != "" {
+		t.Errorf("expected no deletion on X-Tenant-ID conflict, got %s", deletedTenant)
+	}
+
+	// 3-4. DELETE /v1/service/tenants/{tenant_id}: シークレットなし -> 401
+	reqDelNoAuth := httptest.NewRequest(http.MethodDelete, "/v1/service/tenants/tenant-bravo", nil)
+	reqDelNoAuth.Header.Set("X-Service-ID", "svc-alpha")
+	recDelNoAuth := httptest.NewRecorder()
+	mux.ServeHTTP(recDelNoAuth, reqDelNoAuth)
+	if recDelNoAuth.Code != http.StatusUnauthorized {
+		t.Errorf("DELETE /v1/service/tenants/tenant-bravo without secret expected 401, got %d", recDelNoAuth.Code)
 	}
 }
 

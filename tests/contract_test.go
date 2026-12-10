@@ -330,4 +330,101 @@ func TestContract_SecurityAndMultiTenant(t *testing.T) {
 			t.Errorf("expected service cost 0, got %f", svcCost)
 		}
 	})
+
+	// ─── シナリオ 6: サービス向け自己管理 API (/v1/service/*) のスコープ制約 (Fail-Fast) ───
+	t.Run("Scenario 6: Service-scoped self-management APIs and Fail-Fast isolation", func(t *testing.T) {
+		currentMonth := entity.CurrentMonthJST()
+		_ = store.SetServiceLimit(ctx, "svc-self", 100.0, "capped")
+		_ = store.SetTenantLimit(ctx, "svc-self", "tenant-owner", 20.0, "capped")
+		_ = store.SetTenantLimit(ctx, "svc-self", "tenant-other", 20.0, "capped")
+		_ = store.IncrementCost(ctx, "svc-self", "tenant-owner", currentMonth, 100, 50, 0.01)
+
+		// 6-1: GET /v1/service/usage (サービス権限) -> 200 OK
+		reqSvcUsage, _ := http.NewRequest(http.MethodGet, ts.URL+"/v1/service/usage", nil)
+		reqSvcUsage.Header.Set("X-Gateway-Secret", currentSecret)
+		reqSvcUsage.Header.Set("X-Service-ID", "svc-self")
+		respSvcUsage, err := client.Do(reqSvcUsage)
+		if err != nil {
+			t.Fatalf("GET /v1/service/usage failed: %v", err)
+		}
+		defer respSvcUsage.Body.Close()
+		if respSvcUsage.StatusCode != http.StatusOK {
+			t.Errorf("expected 200 for GET /v1/service/usage, got %d", respSvcUsage.StatusCode)
+		}
+
+		// 6-2: GET /v1/service/usage (テナント権限) -> 403 Forbidden
+		reqSvcUsageTenant, _ := http.NewRequest(http.MethodGet, ts.URL+"/v1/service/usage", nil)
+		reqSvcUsageTenant.Header.Set("X-Gateway-Secret", currentSecret)
+		reqSvcUsageTenant.Header.Set("X-Service-ID", "svc-self")
+		reqSvcUsageTenant.Header.Set("X-Tenant-ID", "tenant-owner")
+		respSvcUsageTenant, err := client.Do(reqSvcUsageTenant)
+		if err != nil {
+			t.Fatalf("GET /v1/service/usage (tenant) failed: %v", err)
+		}
+		defer respSvcUsageTenant.Body.Close()
+		if respSvcUsageTenant.StatusCode != http.StatusForbidden {
+			t.Errorf("expected 403 for tenant-scoped GET /v1/service/usage, got %d", respSvcUsageTenant.StatusCode)
+		}
+
+		// 6-3: GET /v1/service/tenants (サービス権限 -> 200 / テナント権限 -> 403)
+		reqListTenants, _ := http.NewRequest(http.MethodGet, ts.URL+"/v1/service/tenants", nil)
+		reqListTenants.Header.Set("X-Gateway-Secret", currentSecret)
+		reqListTenants.Header.Set("X-Service-ID", "svc-self")
+		respListTenants, err := client.Do(reqListTenants)
+		if err != nil {
+			t.Fatalf("GET /v1/service/tenants failed: %v", err)
+		}
+		defer respListTenants.Body.Close()
+		if respListTenants.StatusCode != http.StatusOK {
+			t.Errorf("expected 200 for GET /v1/service/tenants, got %d", respListTenants.StatusCode)
+		}
+
+		// 6-4: DELETE /v1/service/tenants/{tenant_id} (X-Tenant-ID 不一致 -> 403 Fail-Fast)
+		reqDelMismatch, _ := http.NewRequest(http.MethodDelete, ts.URL+"/v1/service/tenants/tenant-owner", nil)
+		reqDelMismatch.Header.Set("X-Gateway-Secret", currentSecret)
+		reqDelMismatch.Header.Set("X-Service-ID", "svc-self")
+		reqDelMismatch.Header.Set("X-Tenant-ID", "tenant-other")
+		respDelMismatch, err := client.Do(reqDelMismatch)
+		if err != nil {
+			t.Fatalf("DELETE /v1/service/tenants mismatch failed: %v", err)
+		}
+		defer respDelMismatch.Body.Close()
+		if respDelMismatch.StatusCode != http.StatusForbidden {
+			t.Errorf("expected 403 for mismatched X-Tenant-ID delete, got %d", respDelMismatch.StatusCode)
+		}
+		// 誤削除されていないこと
+		ownerCost, _, _ := store.GetTenantCost(ctx, "svc-self", "tenant-owner", currentMonth)
+		if ownerCost <= 0 {
+			t.Errorf("expected tenant-owner data preserved after 403, got cost=%f", ownerCost)
+		}
+
+		// 6-5: DELETE /v1/service/tenants/{tenant_id} (サービス権限 -> 200 OK で物理削除)
+		reqDelOwn, _ := http.NewRequest(http.MethodDelete, ts.URL+"/v1/service/tenants/tenant-owner", nil)
+		reqDelOwn.Header.Set("X-Gateway-Secret", currentSecret)
+		reqDelOwn.Header.Set("X-Service-ID", "svc-self")
+		respDelOwn, err := client.Do(reqDelOwn)
+		if err != nil {
+			t.Fatalf("DELETE /v1/service/tenants failed: %v", err)
+		}
+		defer respDelOwn.Body.Close()
+		if respDelOwn.StatusCode != http.StatusOK {
+			t.Errorf("expected 200 for service-scoped tenant deletion, got %d", respDelOwn.StatusCode)
+		}
+		ownerCostAfter, _, _ := store.GetTenantCost(ctx, "svc-self", "tenant-owner", currentMonth)
+		if ownerCostAfter != 0 {
+			t.Errorf("expected tenant-owner cost 0 after deletion, got %f", ownerCostAfter)
+		}
+
+		// 6-6: DELETE /v1/admin/services/{id} は GatewaySecret 単体では 401 拒絶（管理者専用）
+		reqAdminDelByGW, _ := http.NewRequest(http.MethodDelete, ts.URL+"/v1/admin/services/svc-self", nil)
+		reqAdminDelByGW.Header.Set("X-Gateway-Secret", currentSecret)
+		respAdminDelByGW, err := client.Do(reqAdminDelByGW)
+		if err != nil {
+			t.Fatalf("DELETE /v1/admin/services with gw secret failed: %v", err)
+		}
+		defer respAdminDelByGW.Body.Close()
+		if respAdminDelByGW.StatusCode != http.StatusUnauthorized {
+			t.Errorf("expected 401 for admin service delete via gateway secret, got %d", respAdminDelByGW.StatusCode)
+		}
+	})
 }
