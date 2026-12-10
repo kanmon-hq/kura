@@ -65,7 +65,7 @@ jobs:
         env:
           SQLITE_PATH: "/data/kura.db"
           ADMIN_API_KEY: "admin-secret-key-for-local-dev"
-          GATEWAY_SHARED_SECRET: "gw-secret-for-local-dev"
+          GATEWAY_SHARED_SECRET: "gw-secret-for-local-dev-ci-e2e-test-0123456789"
           INSECURE_NO_GATEWAY_AUTH: "false"
         run: |
           cp .env.example .env 2>/dev/null || true
@@ -89,7 +89,7 @@ jobs:
         env:
           E2E_BASE_URL: "http://localhost:8080"
           E2E_ADMIN_KEY: "admin-secret-key-for-local-dev"
-          E2E_GATEWAY_SECRET: "gw-secret-for-local-dev"
+          E2E_GATEWAY_SECRET: "gw-secret-for-local-dev-ci-e2e-test-0123456789"
         run: |
           go test -v -run TestE2E_ContractVerification ./tests
 
