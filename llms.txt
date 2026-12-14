@@ -2,7 +2,7 @@
 
 > Ultra-lightweight, OpenAI-compatible multi-tenant LLM gateway written in Pure Go (single static binary, CGO-free) with per-tenant & per-service USD budget guards and native DynamoDB, SQLite, Cosmos DB, Firestore, and Valkey/Redis backends. Minimal, low-memory alternative to LiteLLM Proxy.
 
-Kura proxies Microsoft Foundry / Azure OpenAI, Amazon Bedrock (`bedrock-mantle` & Anthropic `/v1/messages`), and Google Gemini behind standard OpenAI-compatible endpoints (`/v1/chat/completions`, `/v1/embeddings`, `/v1/realtime`) and Anthropic `/v1/messages`. It delivers 51,000+ non-streaming req/s and 22,800+ SSE streaming req/s in ~12.5 MB heap, making it ideal for AWS ECS Fargate, Kubernetes, and single-binary deployments without PostgreSQL.
+Kura proxies Microsoft Foundry / Azure OpenAI, Amazon Bedrock (`bedrock-mantle` & Anthropic `/v1/messages`), and Google Gemini behind standard OpenAI-compatible endpoints (`/v1/chat/completions`, `/v1/embeddings`, `/v1/realtime`) and Anthropic `/v1/messages`. It delivers 58,200+ non-streaming req/s and 23,100+ SSE streaming req/s in ~12.0 MB heap (~4.2 MB under normal load), making it ideal for AWS ECS Fargate, Kubernetes, and single-binary deployments without PostgreSQL.
 
 ## Quick Integration (OpenAI SDK)
 

@@ -659,33 +659,14 @@ go test -bench=. -benchmem -run=^$ ./internal/domain/entity ./internal/usecase .
 
 計測環境: `Go 1.27.1` / `Windows amd64` / `AMD Ryzen 9 7950X (16-Core)`、インプロセス構成（`MemoryStore` + `httptest.NewServer` モック上流 + `X-Gateway-Secret` 検証有効）
 
-**100 万リクエスト高負荷ロードテスト（非ストリーミング、`go run ./cmd/bench -n 1000000 -c 200`）:**
+**通常ロード & 高負荷ロードテスト（`go run ./cmd/bench`、全パターン成功率 `100.00%` / 失敗 `0` 件）:**
 
-| 指標 | 計測結果 |
-| :--- | :--- |
-| Total Requests | `1,000,000` |
-| Concurrency | `200 workers` |
-| Total Time | `19.509s` |
-| Throughput (RPS) | `51,258.36 req/sec` |
-| Success Rate (HTTP 200) | `1,000,000 (100.00%)`（失敗 `0` 件） |
-| Latency (Min / p50 / p90) | `0s` / `2.53ms` / `7.81ms` |
-| Latency (p99 / Max) | `16.82ms` / `51.07ms` |
-| Memory Alloc (Before → After) | `1.15 MB` → `12.53 MB` |
-| Goroutines (Before → After) | `3` → `1,234` |
-
-**10 万リクエスト SSE ストリーミングテスト（`go run ./cmd/bench -n 100000 -c 200 -stream`）:**
-
-| 指標 | 計測結果 |
-| :--- | :--- |
-| Total Requests | `100,000` |
-| Concurrency | `200 workers` |
-| Total Time | `4.373s` |
-| Throughput (RPS) | `22,866.84 req/sec` |
-| Success Rate (HTTP 200) | `100,000 (100.00%)`（失敗 `0` 件） |
-| Latency (Min / p50 / p90) | `0s` / `5.31ms` / `13.45ms` |
-| Latency (p99 / Max) | `29.37ms` / `62.56ms` |
-| Memory Alloc (Before → After) | `1.05 MB` → `12.22 MB` |
-| Goroutines (Before → After) | `3` → `1,105` |
+| 負荷区分 | モード | リクエスト数 / 並列数 | 所要時間 | スループット (RPS) | レイテンシ (p50 / p90 / p99 / Max) | Memory Alloc (After) | Goroutines (After) |
+| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| **通常ロード** | 非ストリーミング | `100,000` / `20` | `7.777s` | **`12,857.87 req/s`** | `1.56ms` / `2.47ms` / `3.22ms` / `5.27ms` | `4.19 MB` | `121` |
+| **通常ロード** | SSE ストリーミング | `20,000` / `20` | `2.828s` | **`7,070.12 req/s`** | `2.10ms` / `3.15ms` / `4.18ms` / `7.81ms` | `2.86 MB` | `124` |
+| **高負荷** | 非ストリーミング | `1,000,000` / `200` | `17.168s` | **`58,246.39 req/s`** | `2.10ms` / `6.85ms` / `13.31ms` / `68.71ms` | `12.01 MB` | `1,153` |
+| **高負荷** | SSE ストリーミング | `100,000` / `200` | `4.318s` | **`23,158.19 req/s`** | `5.45ms` / `13.56ms` / `30.45ms` / `77.60ms` | `12.38 MB` | `1,075` |
 
 **Go マイクロベンチマーク（`go test -bench=. -benchmem -run=^$ ...`）:**
 

@@ -11,7 +11,7 @@
 
 **Kura** is an OpenAI-compatible, ultra-lightweight multi-tenant LLM gateway written in Pure Go (single static binary, `CGO_ENABLED=0`) with built-in per-tenant and per-service USD budget guards and native Amazon DynamoDB, SQLite, Cosmos DB, Firestore, and Valkey/Redis backends.  
 It is designed as a minimal, low-memory alternative to **LiteLLM Proxy** and heavyweight Python/Node.js AI gateways for teams running production multi-tenant LLM workloads.  
-Without Python memory bloat or event-loop contention, Kura handles massive concurrent SSE streaming connections (`22,866+ req/s`) and non-streaming throughput (`51,258+ req/s`) in ~`12.5 MB` heap—ideal for low-cost AWS ECS Fargate, Kubernetes, and single-binary deployments.
+Without Python memory bloat or event-loop contention, Kura handles massive concurrent SSE streaming connections (`23,158+ req/s`) and non-streaming throughput (`58,246+ req/s`) in ~`12.0 MB` heap—ideal for low-cost AWS ECS Fargate, Kubernetes, and single-binary deployments.
 
 > **For AI coding agents & LLMs**: See [`AGENTS.md`](AGENTS.md) for the complete technical reference (request lifecycle, DynamoDB schema, all endpoints & env vars) and [`llms.txt`](llms.txt) for a concise `llmstxt.org`-formatted index.
 
@@ -114,8 +114,8 @@ console.log(completion.choices[0].message.content);
 | :--- | :--- | :--- | :--- |
 | **Language & Runtime** | **Pure Go** (`CGO_ENABLED=0`) | Python (FastAPI / Uvicorn) | TypeScript / Node.js |
 | **Single Binary** | **Yes** (single static binary / Alpine image) | No (Python runtime + pip dependencies) | No (Node.js runtime + npm packages) |
-| **Memory Footprint** | **~12.5 MB** heap after 1M requests | ~300 MB–1 GB+ per worker | ~100–300 MB+ per instance |
-| **SSE Streaming Concurrency** | **22,866 req/s** (unbuffered goroutine streaming) | Limited by Python workers & event loop | Node.js single-threaded event loop |
+| **Memory Footprint** | **~4.2 MB** (normal) / **~12.0 MB** (1M burst) | ~300 MB–1 GB+ per worker | ~100–300 MB+ per instance |
+| **SSE Streaming Concurrency** | **23,158 req/s** (unbuffered goroutine streaming) | Limited by Python workers & event loop | Node.js single-threaded event loop |
 | **Database / Infra Dependencies** | **Zero** (embedded SQLite) or **DynamoDB** / Cosmos DB / Firestore / Valkey | PostgreSQL + Prisma (+ optional Redis) | Stateless OSS core (external DB/UI for governance) |
 | **Per-Tenant Budget Guard** | **Built-in** monthly USD soft-limit per service & tenant + negative cache + async coalesced metering | Built-in virtual keys & budgets (requires Postgres) | Commercial / Enterprise platform features |
 | **Target Providers** | Microsoft Foundry / Azure OpenAI, Amazon Bedrock (`bedrock-mantle` & Anthropic `/v1/messages`), Google Gemini | 100+ providers (broad coverage) | 200+ providers |
@@ -125,12 +125,14 @@ console.log(completion.choices[0].message.content);
 
 Measured on `Go 1.27.1` / `Windows amd64` / `AMD Ryzen 9 7950X (16-Core)` using Kura's built-in [`cmd/bench`](cmd/bench/main.go) in-process mode (`MemoryStore` + `httptest.NewServer` mock upstream + `X-Gateway-Secret` auth enabled):
 
-| Workload | Requests | Concurrency | Total Time | Throughput (RPS) | Latency (p50 / p99 / Max) | Memory Alloc (After) | Goroutines (After) |
-| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| **Non-Streaming** (`/v1/chat/completions`) | `1,000,000` | `200` | `19.509s` | **`51,258.36 req/s`** | `2.53ms` / `16.82ms` / `51.07ms` | `12.53 MB` | `1,234` |
-| **SSE Streaming** (`/v1/chat/completions`, `stream: true`) | `100,000` | `200` | `4.373s` | **`22,866.84 req/s`** | `5.31ms` / `29.37ms` / `62.56ms` | `12.22 MB` | `1,105` |
+| Profile | Mode | Requests | Concurrency | Total Time | Throughput (RPS) | Latency (p50 / p90 / p99 / Max) | Memory Alloc (After) | Goroutines (After) |
+| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **Normal Load** | Non-Streaming | `100,000` | `20` | `7.777s` | **`12,857.87 req/s`** | `1.56ms` / `2.47ms` / `3.22ms` / `5.27ms` | `4.19 MB` | `121` |
+| **Normal Load** | SSE Streaming | `20,000` | `20` | `2.828s` | **`7,070.12 req/s`** | `2.10ms` / `3.15ms` / `4.18ms` / `7.81ms` | `2.86 MB` | `124` |
+| **High Load** | Non-Streaming | `1,000,000` | `200` | `17.168s` | **`58,246.39 req/s`** | `2.10ms` / `6.85ms` / `13.31ms` / `68.71ms` | `12.01 MB` | `1,153` |
+| **High Load** | SSE Streaming | `100,000` | `200` | `4.318s` | **`23,158.19 req/s`** | `5.45ms` / `13.56ms` / `30.45ms` / `77.60ms` | `12.38 MB` | `1,075` |
 
-> Success rate was `100.00%` (`0` failures) in both runs.
+> Success rate was `100.00%` (`0` failures) across all four runs.
 
 ---
 
