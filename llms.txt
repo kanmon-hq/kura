@@ -1,0 +1,74 @@
+# Kura
+
+> Ultra-lightweight, OpenAI-compatible multi-tenant LLM gateway written in Pure Go (single static binary, CGO-free) with per-tenant & per-service USD budget guards and native DynamoDB, SQLite, Cosmos DB, Firestore, and Valkey/Redis backends. Minimal, low-memory alternative to LiteLLM Proxy.
+
+Kura proxies Microsoft Foundry / Azure OpenAI, Amazon Bedrock (`bedrock-mantle` & Anthropic `/v1/messages`), and Google Gemini behind standard OpenAI-compatible endpoints (`/v1/chat/completions`, `/v1/embeddings`, `/v1/realtime`) and Anthropic `/v1/messages`. It delivers 51,000+ non-streaming req/s and 22,800+ SSE streaming req/s in ~12.5 MB heap, making it ideal for AWS ECS Fargate, Kubernetes, and single-binary deployments without PostgreSQL.
+
+## Quick Integration (OpenAI SDK)
+
+Point any OpenAI SDK `base_url` to Kura (`http://<kura-host>:8080/v1`) and supply `X-Service-ID`, `X-Tenant-ID`, and `X-Gateway-Secret` (omit `X-Gateway-Secret` only when `INSECURE_NO_GATEWAY_AUTH=true` in local dev).
+
+Python:
+```python
+from openai import OpenAI
+
+client = OpenAI(
+    base_url="http://localhost:8080/v1",
+    api_key="unused",
+    default_headers={
+        "X-Gateway-Secret": "your-32-char-gateway-shared-secret",
+        "X-Service-ID": "billing-app",
+        "X-Tenant-ID": "tenant-acme",
+    },
+)
+resp = client.chat.completions.create(
+    model="fast",
+    messages=[{"role": "user", "content": "Hello"}],
+    stream=True,
+)
+```
+
+TypeScript:
+```typescript
+import OpenAI from "openai";
+
+const client = new OpenAI({
+  baseURL: "http://localhost:8080/v1",
+  apiKey: "unused",
+  defaultHeaders: {
+    "X-Gateway-Secret": "your-32-char-gateway-shared-secret",
+    "X-Service-ID": "billing-app",
+    "X-Tenant-ID": "tenant-acme",
+  },
+});
+const resp = await client.chat.completions.create({
+  model: "gpt-4o",
+  messages: [{ role: "user", content: "Hello" }],
+});
+```
+
+## Core Documentation
+
+- [README.md](README.md): English overview, Quick Start, LiteLLM comparison, migration guide, benchmarks, and full environment variables reference
+- [README.ja.md](README.ja.md): Japanese overview and operational documentation
+- [AGENTS.md](AGENTS.md): Token-efficient technical reference for AI coding agents (request lifecycle, all endpoints, DynamoDB schema, config schemas, env vars)
+- [docs/architecture.md](docs/architecture.md): System architecture, data flow, and component design
+- [docs/api-reference.md](docs/api-reference.md): Detailed HTTP API reference and payload schemas
+- [docs/dynamodb-schema.md](docs/dynamodb-schema.md): Amazon DynamoDB Single-Table Design (`KuraUsage`, `GSI_ServiceUsage`, atomic counters, JST monthly boundaries)
+- [docs/auth-and-virtual-keys.md](docs/auth-and-virtual-keys.md): Gateway shared secret authentication, tenant header resolution, and transparent metadata tags
+- [docs/billing-and-quota.md](docs/billing-and-quota.md): Token metering, `pricing.json` cost calculation, and monthly USD soft-limit enforcement
+- [docs/scheduler-and-observability.md](docs/scheduler-and-observability.md): Built-in cron scheduler, Prometheus `/metrics`, and structured usage logging
+
+## Configuration Examples
+
+- [.env.example](.env.example): Sample environment variable configuration
+- [endpoints.example.json](endpoints.example.json): Multi-endpoint priority routing, failover, and Japan data residency example
+- [pricing.json](pricing.json): Per-1M-token USD pricing table and virtual model aliases (`fast`, `default`, `smart`, `flash`)
+- [compose.yaml](compose.yaml): Docker Compose stack with mock LLM, DynamoDB Local, Valkey, and Prometheus/Grafana profiles
+
+## Optional
+
+- [cmd/bench/main.go](cmd/bench/main.go): Built-in high-load benchmark tool (non-streaming and SSE streaming)
+- [docs/contract_testing_and_ci.md](docs/contract_testing_and_ci.md): Security boundary and multi-tenant contract test guide
+- [docs/versioning_and_compatibility.md](docs/versioning_and_compatibility.md): SemVer 2.0.0 and compatibility policy
+- [SECURITY.md](SECURITY.md): Security policy and vulnerability reporting

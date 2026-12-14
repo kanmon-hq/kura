@@ -1,77 +1,77 @@
-# 認証 & テナント解決仕様書
+# Authentication & Tenant Resolution Specification
 
-## 1. 概要
-Kura では、エンドユーザーの認証および API キー管理を前段の認証ゲートウェイ（Tollgate, Kong, 自前プロキシ等）に委譲している。
-Kura 自身は「リクエストが信頼するゲートウェイから送信されたこと」を**ゲートウェイ共有シークレット**で確認し、各プロバイダー（Microsoft Foundry, Gemini, Bedrock 等）への安全なルーティング、予算・クォータガード、トークンメータリングに専念する。
-分間リクエスト制限（RPM）などのレート制限は前段ゲートウェイの責務として分離している。
+**English** | [日本語](ja/auth-and-virtual-keys.md)
 
----
+## 1. Overview
 
-## 2. ゲートウェイ共有シークレットによる信頼確認
-
-同一ネットワーク内の別ワークロードによるヘッダー偽装を防ぐため、共有シークレットによる相互信頼確認を提供する。
-
-### 2.1 仕様
-- **ヘッダー名**: 既定は `X-Gateway-Secret`（環境変数 `GATEWAY_SECRET_HEADER` で変更可能）。
-- **検証方式**: `crypto/subtle.ConstantTimeCompare` による定数時間比較（タイミング攻撃防止）。
-- **起動時検証**: `GATEWAY_SHARED_SECRET` が未設定または 32 文字未満の場合は起動を拒絶する（Fail-Fast）。
-- **開発用バイパス**: 開発・検証時に限り、`INSECURE_NO_GATEWAY_AUTH=true` を明示設定することでシークレット検証をバイパス可能（起動時に警告ログを出力）。
-- **無停止ローテーション**: `GATEWAY_SHARED_SECRET_PREVIOUS` を設定することで、新旧両方のシークレットを並行して受け付ける期間を設けられる。
+Kura delegates end-user authentication and API key lifecycle management to an upstream authentication gateway (such as Tollgate, Kong, Envoy, or a custom BFF/proxy).  
+Kura verifies that incoming requests originate from a trusted gateway using a **Gateway Shared Secret** and focuses on multi-provider LLM routing, monthly USD budget guards, and token metering. Request-rate limiting (RPM) is separated as an upstream gateway concern.
 
 ---
 
-## 3. テナントコンテキスト解決
+## 2. Gateway Shared Secret Verification
 
-ゲートウェイによる認証後、以下の HTTP ヘッダーからテナントコンテキスト（`TenantContext`）が解決される。
+To prevent header spoofing by untrusted workloads inside the same private network, Kura enforces shared-secret verification:
 
-| ヘッダー | 必須性 | 説明 | 例 |
-|---|---|---|---|
-| `X-Service-ID` | **必須** | 呼び出し元サービス識別子。欠落時は `400 Bad Request` (`missing_service_id`) で即時拒絶。 | `payment-service` |
-| `X-Tenant-ID` | **必須** | テナント・組織識別子（クォータ・データ分離単位）。欠落時は `400 Bad Request` (`missing_tenant_id`) で即時拒絶。 | `tenant-corp-a` |
-| `X-Key-ID` | 任意 | 使用された API キーの UUID（監査ログ・キー別追跡用）。 | `550e8400-e29b-41d4-a716-446655440000` |
-| `X-Key-Prefix` | 任意 | API キーの先頭プレフィックス（ログ・調査用）。 | `tlge-live-8f9c` |
-| `X-User-ID` | 任意 | エンドユーザー識別子（監査ログ用）。 | `user-12345` |
-
-### 3.1 動作モード（環境変数）
-
-| 環境変数 | 型 / デフォルト | 説明 |
-|---|---|---|
-| `ENFORCE_TOLLGATE_AUTH` | bool (`false`) | `true` の場合、API キー識別ヘッダー（`X-Key-ID`）が欠落しているリクエストを `401 Unauthorized` (`missing_tollgate_headers`) で拒絶する。 |
+- **Header Name**: Defaults to `X-Gateway-Secret` (customizable via `GATEWAY_SECRET_HEADER`).
+- **Comparison**: Uses `crypto/subtle.ConstantTimeCompare` to prevent timing attacks.
+- **Startup Validation (Fail-Fast)**: Refuses to start if `GATEWAY_SHARED_SECRET` is unset or shorter than 32 characters.
+- **Development Bypass**: Setting `INSECURE_NO_GATEWAY_AUTH=true` bypasses secret verification for local development only (logs a loud security warning at startup).
+- **Zero-Downtime Rotation**: Setting `GATEWAY_SHARED_SECRET_PREVIOUS` allows Kura to accept both current and previous secrets during rotation windows.
 
 ---
 
-## 4. 管理者マスターキー認証
+## 3. Tenant Context Resolution
 
-管理用 API（`/v1/admin/*`）へのアクセスには、マスターキー認証が必要。
-- ヘッダー: `Authorization: Bearer <ADMIN_API_KEY>`
-- 環境変数 `ADMIN_API_KEY` と `crypto/subtle.ConstantTimeCompare` で定数時間照合し、不一致時や未設定時は **HTTP 401 Unauthorized** を返却（未設定時は全ての管理アクセスが遮断される）。
+After gateway verification, Kura builds a `TenantContext` from request headers:
 
----
+| Header | Required | Description | Example |
+| :--- | :---: | :--- | :--- |
+| `X-Service-ID` | **Yes** | Calling service identifier (falls back to `X-Consumer-Id`). Returns `400 Bad Request` (`missing_service_id`) if absent. | `payment-service` |
+| `X-Tenant-ID` | **Yes** | Tenant / organization identifier (isolation & quota scope). Returns `400 Bad Request` (`missing_tenant_id`) if absent. | `tenant-corp-a` |
+| `X-Key-ID` | Optional | Upstream API key UUID (audit logging & key-level tracking). | `550e8400-e29b-41d4-a716-446655440000` |
+| `X-Key-Prefix` | Optional | API key prefix for log correlation. | `tlge-live-8f9c` |
+| `X-User-ID` | Optional | End-user identifier for audit logging. | `user-12345` |
 
-## 5. 透過メタデータ・タグ収集
+### 3.1 Proxy Enforcement Mode
 
-クライアントはリクエストヘッダーに任意のタグを付与することで、事前のマスタ登録なしに利用ログや構造化ログへメタデータを紐付けることができる。
-
-| ヘッダー | 説明 | 例 |
-|---|---|---|
-| `X-Environment` | 実行環境識別子 | `production`, `staging`, `dev` |
-| `X-Feature` | ユースケース・機能名 | `rag-search`, `summarize`, `chatbot` |
-| `X-Tags` | カンマ区切りのキー・バリュー | `team=infra,experiment=v2,priority=high` |
-| `X-Request-ID` | リクエスト追跡用 UUID | `4a3b7c2d-98e1-4567-a890-123456789abc` (未指定時は自動採番) |
-| `traceparent` | W3C 分散トレーシングヘッダー | アップストリームへ透過伝播 |
+| Variable | Type / Default | Description |
+| :--- | :--- | :--- |
+| `ENFORCE_TOLLGATE_AUTH` | `bool` (`false`) | When `true`, rejects requests missing `X-Key-ID` with `401 Unauthorized` (`missing_gateway_headers`). |
 
 ---
 
-## 6. 予算・クォータガード仕様
+## 4. Admin Master Key Authentication
 
-Kura では、過度な LLM API コストの発生を防止するため、月次コスト（USD）ベースのクォータガードを提供する。
+All `/v1/admin/*` endpoints require master key authentication:
+- Header: `Authorization: Bearer <ADMIN_API_KEY>`
+- Verified via `crypto/subtle.ConstantTimeCompare` against `ADMIN_API_KEY`. Returns `401 Unauthorized` on mismatch or when `ADMIN_API_KEY` is unset.
 
-### 6.1 階層構造
-1. **サービス全体上限**:
-   - `POST /v1/admin/limits`（`tenant_id` 省略時）で設定。
-   - サービス配下の全テナントの月次消費合計が `cost_limit` を超過した場合、以降のリクエストを **HTTP 429 Too Many Requests** (`quota_exceeded`) で遮断。
-2. **テナント個別上限**:
-   - `POST /v1/admin/limits`（`tenant_id` 指定時）で設定。
-   - サービス全体の上限に達していなくても、特定テナントの当月利用額がテナント個別の `cost_limit` を超過した場合、そのテナントのリクエストのみ **HTTP 429 Too Many Requests** (`quota_exceeded`) で遮断。
-3. **優先順位**:
-   - サービス全体上限とテナント個別上限の双方が設定されている場合、**いずれか一方でも上限に達した時点でリクエストがブロック**される。
+---
+
+## 5. Transparent Metadata & Tag Collection
+
+Clients may attach arbitrary metadata headers without prior registration; Kura automatically attaches them to structured usage logs:
+
+| Header | Description | Example |
+| :--- | :--- | :--- |
+| `X-Environment` | Runtime environment identifier | `production`, `staging`, `dev` |
+| `X-Feature` | Feature or use-case label | `rag-search`, `summarize`, `chatbot` |
+| `X-Tags` | Comma-separated `key=value` pairs | `team=infra,experiment=v2,priority=high` |
+| `X-Request-ID` | Request trace UUID (auto-generated if omitted) | `4a3b7c2d-98e1-4567-a890-123456789abc` |
+| `traceparent` | W3C Distributed Trace Context header | Propagated transparently to upstream providers |
+
+---
+
+## 6. Two-Tier Budget & Quota Guard
+
+Kura enforces monthly USD cost limits across two tiers:
+
+1. **Service-Wide Parent Limit**:
+   - Configured via `POST /v1/admin/limits` (without `tenant_id`).
+   - When total monthly spend across all tenants under the service reaches `cost_limit`, subsequent requests are rejected with **`429 Too Many Requests`** (`quota_exceeded`).
+2. **Tenant-Specific Child Limit**:
+   - Configured via `POST /v1/admin/limits` (with `tenant_id`).
+   - Even if the service-wide cap has remaining budget, a tenant exceeding its individual `cost_limit` is rejected with **`429 Too Many Requests`** (`quota_exceeded`).
+3. **Precedence**:
+   - When both limits are configured, **reaching either limit blocks the request**.

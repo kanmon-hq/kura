@@ -1,52 +1,56 @@
-# 課金モデル & クォータ制御仕様書
+# Billing Model & Quota Control Specification
 
-## 1. 概要
-Kura は、各テナント・サービスが消費したトークン数（Prompt / Completion / Cached / Reasoning）をリアルタイムで追跡し、外部単価表ファイル（`pricing.json`）に基づいて概算利用コスト（USD）を自動計算する。
-月次予算上限を超過した際の自動遮断（クォータガード）を提供し、予期せぬ高額請求を確実に防ぐ。
+**English** | [日本語](ja/billing-and-quota.md)
 
----
+## 1. Overview
 
-## 2. 課金プラン種別 (`BillingType`)
-
-サービス・テナント単位で以下の 2 種類の課金プランを設定可能。
-
-| プラン (`billing_type`) | 上限設定 (`cost_limit`) | 挙動 |
-|---|---|---|
-| **`pay_as_you_go`**<br>(完全従量課金) | 任意 (0 または上限値) | コスト・トークン集計はリアルタイムで行われるが、上限超過によるリクエスト遮断は発生しない。 |
-| **`capped`**<br>(予算上限設定プラン) | 正の実数 (例: `50.0` USD) | 当月の累計利用コストが `cost_limit`（または月次トークン上限 `token_quota`）に達している場合、次回以降のリクエストを **HTTP 429 Quota Exceeded** で即時遮断する。 |
-
-※ 新規テナントの初回利用時は、環境変数 `DEFAULT_TOKEN_QUOTA`（デフォルト: 1,000,000 トークン）を上限とする `capped` プランとして自動初期化される。
+Kura tracks real-time token usage (`Prompt`, `Completion`, `Cached Input`, `Reasoning`) per service and tenant and computes estimated USD spend using an external pricing table (`pricing.json`).  
+When monthly spend reaches the configured cap, Kura blocks subsequent requests automatically to prevent runaway LLM bills.
 
 ---
 
-## 3. コスト計算 & 料金表 (`pricing.json`)
+## 2. Billing Plan Types (`BillingType`)
 
-リクエスト完了時に捕捉したトークン数（ストリーミング時は最終チャンクの公式 `usage`）に基づき、外部 JSON 単価表（`pricing.json`）からコストを自動算出する。
+Each service or tenant can be assigned one of two billing modes:
 
-### 3.1 単価項目 (USD / 1M tokens)
-- `input_cost`: 通常のプロンプト入力単価
-- `output_cost`: 補完出力単価
-- `cached_input_cost`: プロンプトキャッシュヒット時の割引単価（未指定時は `input_cost` へ自動フォールバック）
-- `reasoning_cost`: 推論（Thinking）トークン単価（未指定時は `output_cost` へ自動フォールバック）
+| Plan (`billing_type`) | Limit (`cost_limit`) | Behavior |
+| :--- | :--- | :--- |
+| **`pay_as_you_go`** (`payg`) | Optional (`0` or positive USD) | Tracks tokens and USD cost in real time; when `cost_limit` is `0`, requests are never blocked. |
+| **`capped`** | Positive USD value (e.g. `50.0`) | When current-month spend reaches `cost_limit`, subsequent requests are immediately rejected with **HTTP `429 Too Many Requests`** (`quota_exceeded`). |
 
-### 3.2 計算式
+---
+
+## 3. Cost Calculation & Pricing Table (`pricing.json`)
+
+After each request completes (or on the final chunk of an SSE stream), Kura extracts official token counts from the provider's `usage` payload and calculates USD cost using `pricing.json`.
+
+### 3.1 Unit Prices (USD per 1M Tokens)
+
+- `input_cost`: Standard prompt input token price
+- `output_cost`: Completion output token price
+- `cached_input_cost`: Prompt-cache hit discounted input price (falls back to `input_cost` if omitted)
+- `reasoning_cost`: Reasoning / thinking token price (falls back to `output_cost` if omitted)
+
+### 3.2 Formula
+
 $$\text{Cost (USD)} = \frac{\text{PromptTokens} \times \text{InputPrice} + \text{CompletionTokens} \times \text{OutputPrice} + \text{CachedTokens} \times \text{CachedPrice} + \text{ReasoningTokens} \times \text{ReasoningPrice}}{1,000,000}$$
 
-### 3.3 未定義モデルポリシー (`UNKNOWN_MODEL_POLICY`)
-- `warn`（デフォルト）: 警告ログを出力し、フォールバック単価（Input: $1.00 / Output: $3.00 per 1M）を適用して集計を継続。
-- `reject`: `400 Bad Request` で即座にリクエストを拒絶。
+### 3.3 Unknown Model Policy (`UNKNOWN_MODEL_POLICY`)
+
+- `warn` (default): Logs a warning and applies fallback unit pricing (Input: `$1.00` / Output: `$3.00` per 1M tokens).
+- `reject`: Immediately rejects the request with `400 Bad Request`.
 
 ---
 
-## 4. レスポンスヘッダー仕様
+## 4. Response Headers
 
-チャット補完リクエストの HTTP レスポンスヘッダーに、テナントのリアルタイムな利用状況・クォータ残量が付与される。
+Every proxied completion response includes real-time usage and quota headers:
 
-| ヘッダー名 | 説明 | 値の例 |
-|---|---|---|
-| `X-Billing-Type` | テナントの課金プラン | `pay_as_you_go` または `capped` |
-| `X-Quota-Limit-Tokens` | 月次上限トークン数 | `1000000` または `unlimited` |
-| `X-Quota-Remaining-Tokens` | 当月の残り利用可能トークン数 | `854200` または `unlimited` |
-| `X-Monthly-Usage-Tokens` | 当月の累計消費トークン数 | `145800` |
-| `X-Monthly-Usage-Cost` | 当月の累計概算コスト (USD) | `$0.44` |
-| `X-Request-ID` | リクエスト一意識別子 (UUID) | `4a3b7c2d-98e1-4567-a890-123456789abc` |
+| Header | Description | Example |
+| :--- | :--- | :--- |
+| `X-Billing-Type` | Active billing plan | `pay_as_you_go` or `capped` |
+| `X-Quota-Limit-Tokens` | Monthly token limit | `1000000` or `unlimited` |
+| `X-Quota-Remaining-Tokens` | Remaining tokens for the current month | `854200` or `unlimited` |
+| `X-Monthly-Usage-Tokens` | Cumulative tokens consumed this month | `145800` |
+| `X-Monthly-Usage-Cost` | Cumulative estimated cost this month (USD) | `$0.44` |
+| `X-Request-ID` | Unique request trace UUID | `4a3b7c2d-98e1-4567-a890-123456789abc` |

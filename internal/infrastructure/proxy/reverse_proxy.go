@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -20,6 +21,20 @@ import (
 	"github.com/kanmon-hq/kura/internal/domain/service"
 	"github.com/kanmon-hq/kura/internal/infrastructure/metrics"
 )
+
+type usageAggregateKey struct {
+	serviceID      string
+	tenantID       string
+	month          string
+	model          string
+	pricingVersion string
+}
+
+type usageAggregateVal struct {
+	promptTokens     int64
+	completionTokens int64
+	cost             float64
+}
 
 // LLMProxy は HTTP / SSE ストリーミングリバースプロキシ
 type LLMProxy struct {
@@ -37,6 +52,15 @@ type LLMProxy struct {
 	azureAPIVersion    string
 	azureEndpointJapan string
 	router             *entity.Router
+
+	// 非同期メータリング記録の合算バッファ & 有界ワーカー制御
+	usageMu      sync.Mutex
+	pendingUsage map[usageAggregateKey]*usageAggregateVal
+	usageNotify  chan struct{}
+	usageStop    chan struct{}
+	usageDone    chan struct{}
+	usageStarted bool
+	usageClosed  bool
 }
 
 // NewLLMProxy は LLMProxy インスタンスを生成する
@@ -56,8 +80,8 @@ func NewLLMProxy(
 	}
 	return &LLMProxy{
 		transport: &http.Transport{
-			MaxIdleConns:        1000,
-			MaxIdleConnsPerHost: 100,
+			MaxIdleConns:        1024,
+			MaxIdleConnsPerHost: 512,
 			IdleConnTimeout:     90 * time.Second,
 			DisableCompression:  true, // SSE の即時転送とチャンク制御のため圧縮を無効化
 		},
@@ -66,7 +90,28 @@ func NewLLMProxy(
 		usageStore:    usageStore,
 		pricingEngine: pricingEngine,
 		metrics:       metricCollector,
+		usageNotify:   make(chan struct{}, 1),
+		usageStop:     make(chan struct{}),
 	}
+}
+
+// Close は未フラッシュの非同期メータリング記録をすべてストアへ反映し、ワーカーを安全に停止する
+func (p *LLMProxy) Close() error {
+	p.usageMu.Lock()
+	if p.usageClosed {
+		p.usageMu.Unlock()
+		return nil
+	}
+	p.usageClosed = true
+	started := p.usageStarted
+	done := p.usageDone
+	close(p.usageStop)
+	p.usageMu.Unlock()
+
+	if started && done != nil {
+		<-done
+	}
+	return nil
 }
 
 // SetBedrockConfig は Bedrock 接続設定（リージョン、エンドポイント、APIキー）をセットする
@@ -538,26 +583,42 @@ func (p *LLMProxy) recordUsage(
 		pricingVersion = p.pricingEngine.Version()
 	}
 
-	// 1. CostStore へのアトミック加算 (ホットパス・ソフトリミット)
-	if p.costStore != nil && totalTokens > 0 && serviceID != "" {
-		go func() {
-			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			defer cancel()
-			if err := p.costStore.IncrementCost(ctx, serviceID, tenantID, currentMonth, promptTokens, completionTokens, cost); err != nil {
-				log.Printf("[ERROR] Failed to increment cost in CostStore: %v", err)
+	// 1 & 2. CostStore / UsageStore への非同期合算フラッシュ (有界ワーカーによる Goroutine 爆発防止)
+	if (p.costStore != nil || p.usageStore != nil) && totalTokens > 0 && serviceID != "" {
+		key := usageAggregateKey{
+			serviceID:      serviceID,
+			tenantID:       tenantID,
+			month:          currentMonth,
+			model:          model,
+			pricingVersion: pricingVersion,
+		}
+		p.usageMu.Lock()
+		if !p.usageClosed {
+			if p.pendingUsage == nil {
+				p.pendingUsage = make(map[usageAggregateKey]*usageAggregateVal)
 			}
-		}()
-	}
-
-	// 2. UsageStore への詳細記録 (永続・集計用)
-	if p.usageStore != nil && totalTokens > 0 && serviceID != "" {
-		go func() {
-			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			defer cancel()
-			if err := p.usageStore.RecordUsage(ctx, serviceID, tenantID, currentMonth, model, promptTokens, completionTokens, cost, pricingVersion); err != nil {
-				log.Printf("[ERROR] Failed to record usage in UsageStore: %v", err)
+			if agg, ok := p.pendingUsage[key]; ok {
+				agg.promptTokens += promptTokens
+				agg.completionTokens += completionTokens
+				agg.cost += cost
+			} else {
+				p.pendingUsage[key] = &usageAggregateVal{
+					promptTokens:     promptTokens,
+					completionTokens: completionTokens,
+					cost:             cost,
+				}
 			}
-		}()
+			if !p.usageStarted {
+				p.usageStarted = true
+				p.usageDone = make(chan struct{})
+				go p.usageFlushWorker()
+			}
+			select {
+			case p.usageNotify <- struct{}{}:
+			default:
+			}
+		}
+		p.usageMu.Unlock()
 	}
 
 	// 3. UsageLogger への記録
@@ -581,6 +642,68 @@ func (p *LLMProxy) recordUsage(
 			event.Tags = tenantCtx.Tags
 		}
 		p.usageLogger.Log(context.Background(), event)
+	}
+}
+
+func (p *LLMProxy) usageFlushWorker() {
+	defer close(p.usageDone)
+	for {
+		select {
+		case <-p.usageNotify:
+			p.flushPendingUsage()
+		case <-p.usageStop:
+			p.flushPendingUsage()
+			return
+		}
+	}
+}
+
+func (p *LLMProxy) flushPendingUsage() {
+	p.usageMu.Lock()
+	if len(p.pendingUsage) == 0 {
+		p.usageMu.Unlock()
+		return
+	}
+	batch := p.pendingUsage
+	p.pendingUsage = nil
+	p.usageMu.Unlock()
+
+	if len(batch) == 1 {
+		for k, v := range batch {
+			p.flushUsageItem(k, v)
+		}
+		return
+	}
+
+	const maxConcurrentFlushes = 8
+	sem := make(chan struct{}, maxConcurrentFlushes)
+	var wg sync.WaitGroup
+	for k, v := range batch {
+		sem <- struct{}{}
+		wg.Add(1)
+		go func(key usageAggregateKey, val *usageAggregateVal) {
+			defer wg.Done()
+			defer func() { <-sem }()
+			p.flushUsageItem(key, val)
+		}(k, v)
+	}
+	wg.Wait()
+}
+
+func (p *LLMProxy) flushUsageItem(k usageAggregateKey, v *usageAggregateVal) {
+	if p.costStore != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		if err := p.costStore.IncrementCost(ctx, k.serviceID, k.tenantID, k.month, v.promptTokens, v.completionTokens, v.cost); err != nil {
+			log.Printf("[ERROR] Failed to increment cost in CostStore: %v", err)
+		}
+		cancel()
+	}
+	if p.usageStore != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		if err := p.usageStore.RecordUsage(ctx, k.serviceID, k.tenantID, k.month, k.model, v.promptTokens, v.completionTokens, v.cost, k.pricingVersion); err != nil {
+			log.Printf("[ERROR] Failed to record usage in UsageStore: %v", err)
+		}
+		cancel()
 	}
 }
 

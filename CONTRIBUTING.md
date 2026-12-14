@@ -1,185 +1,169 @@
 # Contributing to Kura
 
-Kura への関心とコントリビューションを歓迎します！  
-このガイドラインでは、開発環境のセットアップ、コーディング規約、プルリクエスト（PR）の提出手順について説明します。
+**English** | [日本語](CONTRIBUTING.ja.md)
+
+Thank you for your interest in contributing to Kura!  
+This guide covers development environment setup, coding standards, security principles, and the pull request workflow.
 
 ---
 
-## 目次
+## Table of Contents
 
-1. [行動指針](#1-行動指針)
-2. [コントリビューションの種類](#2-コントリビューションの種類)
-3. [開発環境のセットアップ](#3-開発環境のセットアップ)
-4. [開発ワークフロー](#4-開発ワークフロー)
-5. [アーキテクチャ & コーディング規約](#5-アーキテクチャ--コーディング規約)
-6. [セキュリティ & API 設計方針](#6-セキュリティ--api-設計方針)
-7. [テスト & 検証](#7-テスト--検証)
-8. [プルリクエストの提出チェックリスト](#8-プルリクエストの提出チェックリスト)
+1. [Code of Conduct](#1-code-of-conduct)
+2. [Ways to Contribute](#2-ways-to-contribute)
+3. [Development Setup](#3-development-setup)
+4. [Development Workflow](#4-development-workflow)
+5. [Architecture & Coding Standards](#5-architecture--coding-standards)
+6. [Security & API Design Principles](#6-security--api-design-principles)
+7. [Testing & Verification](#7-testing--verification)
+8. [Pull Request Checklist](#8-pull-request-checklist)
 9. [CI / CD (GitHub Actions)](#9-ci--cd-github-actions)
 
 ---
 
-## 1. 行動指針
+## 1. Code of Conduct
 
-Kura コミュニティは、すべての参加者にとってオープンで包括的、敬意を持った環境を目指しています。  
-議論やコードレビューでは、建設的かつ尊重し合うコミュニケーションをお願いします。
-
----
-
-## 2. コントリビューションの種類
-
-- **バグ報告**: 不具合を発見した場合は、再現手順、環境情報（Goバージョン、OS、コンテナランタイム）、期待される動作と実際の動作を記載して GitHub Issue を作成してください。
-- **機能提案**: 新機能や改善提案は、Issue または Discussion にて背景やユースケースを共有してください。
-- **コードの改善**: バグ修正、パフォーマンス改善、ドキュメントの拡充、テストケースの追加など、プルリクエスト（PR）を歓迎します。
+The Kura community strives to be open, inclusive, and respectful to all participants.  
+Please keep discussions and code reviews constructive and welcoming (see [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md)).
 
 ---
 
-## 3. 開発環境のセットアップ
+## 2. Ways to Contribute
 
-### 前提ツール
-- **Go**: 1.25 以上
-- **Docker** または **nerdctl** (Docker Compose 対応)
+- **Bug Reports**: Open a GitHub Issue with reproduction steps, environment details (Go version, OS, container runtime), expected behavior, and actual behavior.
+- **Feature Proposals**: Share background context and concrete use cases via GitHub Issues or Discussions.
+- **Code & Documentation**: Pull requests for bug fixes, performance improvements, documentation updates, and additional test coverage are always welcome.
+
+---
+
+## 3. Development Setup
+
+### Prerequisites
+- **Go**: `1.27+`
+- **Docker** or **nerdctl** (with Compose support)
 - **Git**
 
-### リポジトリの準備
+### Clone & Configure Upstream
 ```bash
-# フォークしたリポジトリをクローン
 git clone https://github.com/<your-username>/kura.git
 cd kura
-
-# アップストリームの設定
 git remote add upstream https://github.com/kanmon-hq/kura.git
 ```
 
-### ローカルスタックの起動
-ローカル環境では、Amazon DynamoDB Local および統合モック LLM サーバーを Compose で起動できます。
-
+### Run Local Stack
 ```bash
-# DynamoDB Local + Mock LLM Server を起動
-docker compose --profile database up -d
-# または nerdctl
-nerdctl compose --profile database up -d
+# Start DynamoDB Local + built-in Mock LLM Server
+docker compose --profile dynamodb up -d
+# Or with nerdctl
+nerdctl compose --profile dynamodb up -d
 
-# サーバー本体をローカルで起動
-go run ./cmd/server
+# Run Kura locally (dev mode)
+INSECURE_NO_GATEWAY_AUTH=true go run ./cmd/server
 ```
 
 ---
 
-## 4. 開発ワークフロー
+## 4. Development Workflow
 
-### ブランチ運用
-- `main` ブランチから機能ごとにトピックブランチを作成してください。
+### Branching
+Create a topic branch from `main` for each change:
 ```bash
 git checkout -b feature/awesome-feature
-# または
+# or
 git checkout -b fix/issue-description
 ```
 
-### コミットメッセージ規約
-[Conventional Commits](https://www.conventionalcommits.org/) に準拠した明確なメッセージを推奨します。
-
-- `feat:` 新機能の追加
-- `fix:` バグ修正
-- `docs:` ドキュメントの変更
-- `test:` テストの追加・修正
-- `refactor:` 仕様変更を伴わないコードリファクタリング
-- `perf:` パフォーマンス改善
-- `chore:` ビルド・ツール関連の変更
+### Commit Messages
+Follow [Conventional Commits](https://www.conventionalcommits.org/):
+- `feat:` New feature
+- `fix:` Bug fix
+- `docs:` Documentation changes
+- `test:` Adding or updating tests
+- `refactor:` Code refactoring without behavior changes
+- `perf:` Performance improvements
+- `chore:` Build, CI, or tooling updates
 
 ---
 
-## 5. アーキテクチャ & コーディング規約
+## 5. Architecture & Coding Standards
 
-Kura は **Standard Go Project Layout** と **クリーンアーキテクチャ（オニオンアーキテクチャ）** を採用しています。
+Kura follows **Standard Go Project Layout** and **Clean Architecture**.
 
-### レイヤー間の依存関係ルール
-依存の方向は常に **外側から内側** でなければなりません。
+### Dependency Direction
+Dependencies must always point **inward**:
 
-```
+```text
 delivery (HTTP / Huma v2)  ─┐
                              ├──> usecase ──> domain (Entities, Interfaces)
 infrastructure (DB / Proxy) ─┘
 ```
 
-- **`internal/domain`**:
-  - 純粋なビジネスエンティティとインターフェースのみを配置。
-  - 外部ライブラリ（HTTP, AWS SDK, DB等）への依存は禁止。
-- **`internal/usecase`**:
-  - ビジネスロジック・クォータ判定・ルーティングオーケストレーション。
-  - インフラの具象型ではなく、Domain で定義されたインターフェースに依存。
-- **`internal/delivery/http`**:
-  - Huma v2 OpenAPI ルーティング、ハンドラ、ミドルウェア。
-- **`internal/infrastructure`**:
-  - DynamoDB、リバースプロキシ、アダプター等の具象実装。
+- **`internal/domain`**: Pure business entities and interfaces; zero external infrastructure dependencies (HTTP, AWS SDK, DB drivers).
+- **`internal/usecase`**: Business logic, quota/budget guards, and routing orchestration depending strictly on domain interfaces.
+- **`internal/delivery/http`**: Huma v2 OpenAPI routing, HTTP handlers, and middleware.
+- **`internal/infrastructure`**: Concrete storage backends (SQLite, DynamoDB, Cosmos DB, Firestore, Valkey/Redis), reverse proxy, provider adapters, metrics, and scheduler.
 
-### Go コーディングスタイル
-- `go fmt` および `go vet` を必ず通過させること。
-- パッケージレベルの可視性を適切に管理し、不要なグローバル変数・エクスポートを避けること。
-- エラーは握りつぶさず、文脈を付与して適切にラップ（`fmt.Errorf("...: %w", err)`）すること。
+### Go Coding Style
+- Always pass `go fmt` and `go vet`.
+- Keep package visibility tight; avoid unnecessary exports or global mutable state.
+- Never silently swallow errors; wrap with context using `fmt.Errorf("...: %w", err)`.
 
 ---
 
-## 6. セキュリティ & API 設計方針
+## 6. Security & API Design Principles
 
-本プロジェクトでは以下のセキュリティ・設計原則を厳格に適用します：
+All contributions must strictly adhere to the following principles:
 
-1. **シークレットのハードコード禁止 (Fail-Fast)**:
-   - API キー、認証トークン、マスター管理者シークレット等の認証情報において、コード内にフォールバック用のデフォルト値をハードコードしてはなりません。
-   - 環境変数未設定時は、安全側に倒して明示的に認証無効または起動時エラー（Fail-Fast）とすること。
-2. **認証コンテキストのコンフリクト防止**:
-   - プロキシ・ゲートウェイにおける認証コンテキストヘッダー（`X-Tenant-ID`, `X-Service-ID` 等）において、クライアント指定ヘッダーと検証属性値の不一致（コンフリクト）を暗黙的に上書きして処理を継続させてはなりません。
-   - コンフリクト時は `403 Forbidden`（または `400 Bad Request`）で即座に拒絶（Fail-Fast）すること。
-3. **データレジデンシー遵守**:
-   - `X-Data-Residency: japan` が指定された場合は、日本国内リージョンのエンドポイントのみにルーティングし、国外へ転送してはなりません。
+1. **No Hardcoded Secrets (Fail-Fast)**:
+   - Never hardcode fallback default values for API keys, gateway shared secrets, or admin master keys.
+   - When required secret env vars are unset, explicitly disable authentication or fail fast at startup.
+2. **Prevent Auth Context Conflicts (Fail-Fast)**:
+   - Never silently overwrite conflicting client-supplied identity headers (`X-Tenant-ID`, `X-Service-ID`, etc.) against verified attributes.
+   - Reject conflicts immediately with `403 Forbidden` (or `400 Bad Request`).
+3. **Strict Data Residency Enforcement**:
+   - When `X-Data-Residency: japan` is specified, route exclusively to Japan-region endpoints and never fall back to non-Japan regions.
 
 ---
 
-## 7. テスト & 検証
+## 7. Testing & Verification
 
-変更を加えた際は、すべてのテストがパスすることを確認してください。
+Ensure all checks pass before opening a PR:
 
 ```bash
-# 全ユニットテストの実行 (キャッシュ無効)
+# Run all unit & contract tests without cache
 go test -v -count=1 ./...
 
-# レースコンディション（競合状態）の検出
+# Run with race detector
 go test -race ./...
 
-# ビルド検証
-go build -o ./bin/server ./cmd/server
+# Verify CGO-free static binary build
+CGO_ENABLED=0 go build -o ./bin/server ./cmd/server
 ```
 
 ---
 
-## 8. プルリクエストの提出チェックリスト
+## 8. Pull Request Checklist
 
-PR を作成する前に、以下を確認してください：
-
-- [ ] `main` ブランチの最新コミットをリベースしているか
-- [ ] すべてのテスト（`go test ./...`）が正常にパスしているか
-- [ ] `go fmt` および `go vet` でコードスタイルが整っているか
-- [ ] 新機能・修正に対して適切なユニットテストを追加したか
-- [ ] 必要に応じて `README.md` や `docs/` 配下の仕様ドキュメントを更新したか
-- [ ] 機密情報（API キー、個人情報等）がコミットに含まれていないか
+- [ ] Rebased onto the latest `main` branch
+- [ ] All tests (`go test ./...`) and race detector (`go test -race ./...`) pass
+- [ ] Formatted with `go fmt` and clean under `go vet`
+- [ ] Unit/contract tests added for new features or bug fixes
+- [ ] `README.md` / `README.ja.md` and `docs/` updated if behavior or configuration changed
+- [ ] No secrets, API keys, or sensitive data included in commits
 
 ---
 
 ## 9. CI / CD (GitHub Actions)
 
-Kura では GitHub Actions により自動テストおよびコンテナイメージの自動配信を行っています。
-
-- **自動テスト (`.github/workflows/test.yml`)**:
-  - トリガー: `main` ブランチへの Push および Pull Request 作成時。
-  - 内容: `go mod verify`, `go vet`, `go test -v -race` によるコード品質検証とテストカバレッジ計測。
-- **イメージ自動配信 (`.github/workflows/release.yml`)**:
-  - トリガー: セマンティックバージョニングタグ（例: `v1.0.0`）の Push、または手動実行 (`workflow_dispatch`)。
-  - パブリッシュ先: **GitHub Container Registry (`ghcr.io`)** (`ghcr.io/<owner>/kura:<tag>`)。
-  - マルチアーキテクチャ対応: `linux/amd64`, `linux/arm64`。
-  - 認証: リポジトリ標準の `GITHUB_TOKEN`（`packages: write` 権限）を使用。
+- **Automated Tests (`.github/workflows/test.yml`)**:
+  - Runs on pushes to `main` and all Pull Requests.
+  - Executes `go mod verify`, `go vet`, and `go test -v -race`.
+- **Container Release (`.github/workflows/release.yml`)**:
+  - Triggered on SemVer tags (e.g. `v1.0.0`) or manual `workflow_dispatch`.
+  - Publishes multi-arch (`linux/amd64`, `linux/arm64`) images to **GitHub Container Registry (`ghcr.io/<owner>/kura:<tag>`)**.
 
 ---
 
-## ライセンス
+## License
 
-Kura へのすべてのコントリビューションは、リポジトリの [Mozilla Public License 2.0 (MPL-2.0)](LICENSE) のもとで提供されるものとします。
+All contributions to Kura are licensed under the [Mozilla Public License 2.0 (MPL-2.0)](LICENSE).

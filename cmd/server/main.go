@@ -252,6 +252,11 @@ func main() {
 		cronScheduler.Stop()
 	}
 
+	// プロキシの未フラッシュメータリング記録をストアへ反映
+	if err := llmProxy.Close(); err != nil {
+		log.Printf("[ERROR] Error closing LLM proxy: %v", err)
+	}
+
 	// キャッシュバッファのフラッシュ
 	if cachedStore != nil {
 		if err := cachedStore.Close(); err != nil {

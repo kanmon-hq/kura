@@ -1,645 +1,525 @@
-# Kura — Lightweight Multi-Tenant LLM Gateway
+# Kura — Ultra-Lightweight Multi-Tenant LLM Gateway in Pure Go
 
-[![Go](https://img.shields.io/badge/Go-1.24+-00ADD8?style=flat&logo=go)](https://golang.org/)
-[![Huma v2](https://img.shields.io/badge/Huma-v2.39+-8A2BE2.svg)](https://huma.rocks/)
-[![Storage](https://img.shields.io/badge/Storage-SQLite%20%7C%20DynamoDB%20%7C%20PostgreSQL%20%7C%20Valkey-4053D6.svg)](https://github.com/kanmon-hq/kura)
-[![Prometheus](https://img.shields.io/badge/Prometheus-Metrics-E6522C.svg?logo=prometheus)](https://prometheus.io/)
-[![OpenAPI](https://img.shields.io/badge/OpenAPI-3.1-6BA539.svg?logo=openapiinitiative)](https://spec.openapis.org/oas/v3.1.0)
-[![Docker](https://img.shields.io/badge/Docker-Ready-2496ED.svg?logo=docker)](https://www.docker.com/)
-[![License](https://img.shields.io/badge/license-MPL--2.0-blue.svg)](LICENSE)
+**English** | [日本語](README.ja.md)
 
-**Kura** は、マルチテナント・複数プロダクト環境における大規模言語モデル（Microsoft Foundry / Azure OpenAI、Google Gemini、Amazon Bedrock 等）へのアクセスを一元管理・中継する、超軽量・極低レイテンシーな LLM API ゲートウェイである。
+[![Go](https://img.shields.io/badge/Go-1.27+-00ADD8?style=flat&logo=go)](https://go.dev/)
+[![CI](https://github.com/kanmon-hq/kura/actions/workflows/test.yml/badge.svg)](https://github.com/kanmon-hq/kura/actions/workflows/test.yml)
+[![Huma v2](https://img.shields.io/badge/Huma-v2.41+-8A2BE2.svg)](https://huma.rocks/)
+[![Storage](https://img.shields.io/badge/Storage-SQLite%20%7C%20DynamoDB%20%7C%20Cosmos%20DB%20%7C%20Firestore%20%7C%20Valkey-4053D6.svg)](#storage-architecture--dynamodb-schema)
+[![OpenAPI](https://img.shields.io/badge/OpenAPI-3.1-6BA539.svg)](https://spec.openapis.org/oas/v3.1.0)
+[![License](https://img.shields.io/badge/License-MPL--2.0-blue.svg)](LICENSE)
 
-Kura は独立した LLM ゲートウェイとして単体で運用できるほか、前段に認証プロキシや API ゲートウェイ（Kong, Envoy, AWS API Gateway, 自前認証層、または姉妹プロジェクトの [**Tollgate**](https://github.com/northfieldzz/tollgate) 等）を配置して組み合わせることも可能である。Kura 自身は上流プロバイダーへの安全なルーティング、マルチコンテナ環境でのリアルタイムなコストガード（ソフトリミット）、仮想モデルエイリアス解決、国内データレジデンシー制御に専念する。分間リクエスト制限（RPM）などのレート制限は前段ゲートウェイの責務として分離している。
+**Kura** is an OpenAI-compatible, ultra-lightweight multi-tenant LLM gateway written in Pure Go (single static binary, `CGO_ENABLED=0`) with built-in per-tenant and per-service USD budget guards and native Amazon DynamoDB, SQLite, Cosmos DB, Firestore, and Valkey/Redis backends.  
+It is designed as a minimal, low-memory alternative to **LiteLLM Proxy** and heavyweight Python/Node.js AI gateways for teams running production multi-tenant LLM workloads.  
+Without Python memory bloat or event-loop contention, Kura handles massive concurrent SSE streaming connections (`22,866+ req/s`) and non-streaming throughput (`51,258+ req/s`) in ~`12.5 MB` heap—ideal for low-cost AWS ECS Fargate, Kubernetes, and single-binary deployments.
 
-> [!IMPORTANT]
-> Kura はリクエストヘッダー（`X-Service-ID`, `X-Tenant-ID` 等）を信頼してテナント解決およびクォータ制御を行う設計である。エンドユーザーの API キー認証は前段ゲートウェイの責務とし、Kura は「リクエストが信頼するゲートウェイから到達したこと」を**ゲートウェイ共有シークレット**（`X-Gateway-Secret`）で検証する。共有シークレットはネットワーク分離（VPC / ファイアウォール等）の代替ではなく、多層防御の一部である。Kura を単体でパブリックインターネットへ直接公開してはならない。
-
----
-
-## 運用モードと信頼モデル
-
-Kura はシステムのセキュリティ要件やネットワーク構成に応じて、以下の 2 つの運用形態に対応している。
-
-| 運用形態 | 適用シナリオ | 認証・信頼確認の仕組み |
-| :--- | :--- | :--- |
-| **単体運用 / 開発**<br/>(Standalone / Dev) | ローカル開発環境、または完全隔離されたプライベートネットワーク | `INSECURE_NO_GATEWAY_AUTH=true` を明示して起動。クライアントが直接 `X-Service-ID` および `X-Tenant-ID` を付与してリクエストする（検証なし）。 |
-| **認証ゲートウェイ併用**<br/>(Gateway-Backed / Production) | 本番環境、マルチコンテナ環境、パブリックインターネット境界 | 前段に認証ゲートウェイ（Tollgate, Kong, 自前プロキシ等）を配置。ゲートウェイがエンドユーザー認証を行い、`X-Gateway-Secret` と正しいテナント識別ヘッダーを付与して Kura へ転送する。 |
+> **For AI coding agents & LLMs**: See [`AGENTS.md`](AGENTS.md) for the complete technical reference (request lifecycle, DynamoDB schema, all endpoints & env vars) and [`llms.txt`](llms.txt) for a concise `llmstxt.org`-formatted index.
 
 ---
 
-## 信頼関係とゲートウェイ認証 (Gateway Shared Secret)
+## Quick Start (Under 2 Minutes)
 
-Kura は `X-Tenant-ID` や `X-Service-ID` 等のヘッダーを信頼してクォータ制御を行う設計である。プライベートネットワーク内であっても、同一ネットワーク内の別ワークロードによるヘッダー偽装を防ぐため、**ゲートウェイ共有シークレット**による相互信頼確認を提供する。
+### Option 1: Docker Compose (Zero Provider Setup with Built-in Mock LLM)
 
-### 基本方針
-- **エンドユーザー認証の分離**: Kura はエンドユーザーの API キー認証を行わない（前段ゲートウェイの責務）。
-- **ゲートウェイ信頼確認**: Kura は「リクエストが信頼するゲートウェイから送信されたこと」のみを、リクエストヘッダー（既定: `X-Gateway-Secret`）の定数時間比較（`crypto/subtle.ConstantTimeCompare`）により確認する。
-- **プロバイダー中継からの除外**: `X-Gateway-Secret` は Kura 内部で消費・検証され、ログ・メトリクスはもちろん、上流の LLM プロバイダー（Foundry / Gemini / Bedrock）へのリクエストヘッダーには一切転送されない。
-
-### 設定方法
-
-シークレットは **32 文字以上**のランダムな文字列を設定する必要がある（32 文字未満または未設定の場合は起動を拒否する）。
-
-```bash
-# 安全な 32 バイト（64 文字の 16 進数）シークレットの生成例
-openssl rand -hex 32
-```
-
-```env
-# 本番環境 (.env)
-GATEWAY_SHARED_SECRET="a1b2c3d4e5f60718293a4b5c6d7e8f90123456789abcdef0123456789abcdef0"
-GATEWAY_SECRET_HEADER="X-Gateway-Secret"   # 任意 (既定: X-Gateway-Secret)
-
-# 開発・検証専用 (シークレット検証をバイパス)
-# INSECURE_NO_GATEWAY_AUTH=true
-```
-
-### 無停止シークレットローテーション手順
-
-サービスを停止することなくシークレットをローテーションできるよう、新旧シークレットを並行して受け付ける環境変数 `GATEWAY_SHARED_SECRET_PREVIOUS` を提供している。
-
-```mermaid
-sequenceDiagram
-    autonumber
-    participant Admin as 管理者
-    participant Kura as Kura (LLM Gateway)
-    participant GW as 認証ゲートウェイ (Tollgate / Proxy)
-
-    Admin->>Kura: 1. 旧シークレットを PREVIOUS に移動、新シークレットを SHARED_SECRET に設定して再起動
-    Note over Kura: 新旧いずれのシークレットでも 200 OK
-    Admin->>GW: 2. ゲートウェイの送信シークレットを新シークレットへ切り替え
-    GW->>Kura: 新シークレットでリクエスト送信 (200 OK)
-    Admin->>Kura: 3. Kura から PREVIOUS を削除して再起動
-    Note over Kura: 新シークレットのみを受け付ける状態へ完全移行
-```
-
-1. 新しいシークレット `SECRET_NEW` を生成する。
-2. Kura の環境変数を `GATEWAY_SHARED_SECRET=SECRET_NEW`、`GATEWAY_SHARED_SECRET_PREVIOUS=SECRET_OLD` に更新してデプロイ/再起動する（この期間、Kura は新旧両方のシークレットを受け付ける）。
-3. 前段ゲートウェイ側の送信ヘッダー設定を `SECRET_NEW` に切り替える。
-4. Kura から `GATEWAY_SHARED_SECRET_PREVIOUS` を削除して再起動し、ローテーションを完了する。
-
----
-
-## Kura の位置づけ
-
-既存の LLM ゲートウェイ・プロキシ製品と比較した Kura の主な位置づけは以下の通りである。
-
-| 項目 | Kura | LiteLLM | Cloudflare AI Gateway |
-| :--- | :--- | :--- | :--- |
-| **言語 / ランタイム** | Go（単一バイナリ、純 Go SQLite 内蔵、極低フットプリント） | Python（FastAPI） | 独自ワーカー基盤（Cloudflare Edge） |
-| **ホスティング形態** | セルフホスト（Docker / Kubernetes / ECS / 単一バイナリ） | セルフホスト / SaaS | SaaS 専用（エッジ基盤依存） |
-| **マルチテナント・予算制御** | ストア抽象化（SQLite / DynamoDB / Valkey / PostgreSQL）によるリアルタイム月次予算ソフトリミット遮断 | 仮想キー・月次/日次クォータ | キャッシュ・レートリミット中心 |
-| **前段認証ゲートウェイ連携** | 透過ヘッダー信頼設計（自前プロキシ / Tollgate 等と柔軟に連携） | 独自認証テーブル内蔵 | Cloudflare アカウント認証 |
-| **対応プロバイダー** | Microsoft Foundry (Azure OpenAI, Claude), Google Gemini, Amazon Bedrock (Mantle) | 100+ プロバイダー（幅広さ重視） | 主要プロバイダー |
-
----
-
-## 主な機能
-
-- **OpenAI 互換プロキシ (`/v1/chat/completions`)**:
-  - 単一のエンドポイントで各種プロバイダー（Microsoft Foundry, Google Gemini, Amazon Bedrock）を中継。
-  - 完全非バッファリングの SSE ストリーミング対応。最終フレームから正確なトークン使用量をリアルタイムインターセプト。
-  - 各ベンダーの新機能パラメータ（`thinking`, `reasoning_effort` 等）を未知パラメータとしてそのまま透過。
-- **ストア抽象化 & リアルタイムコストガード**:
-  - **コスト管理ストア**（ホットパス。残枠確認とアトミック加算）と**集計結果ストア**（永続。実績記録・月次レポート・分散ロック）の役割分離。
-  - SQLite（既定・単一ノード向け標準）、DynamoDB、Valkey / Redis、PostgreSQL に対応。
-  - 応答完了後にトークン実測値からコストを加算し、月間上限到達後の次回リクエストから自動遮断するソフトリミット方式。
-  - Valkey / Redis 運用時の整合性を担保する自律・手動の補正（Reconciliation）エンジン。
-- **インメモリキャッシュ層（デコレーター）**:
-  - DynamoDB / Valkey / PostgreSQL 向けにホットパスの負荷を削減するキャッシュデコレーターを内包（SQLite では自動バイパス）。
-  - 遮断済みテナントのネガティブキャッシュ、設定キャッシュ、残枠キャッシュ、加算バッチ書き込みを提供。
-- **JSON 単価表エンジン (`pricing.json`)**:
-  - モデル別単価（入力/出力/キャッシュ入力/推論トークン）を外部 JSON ファイルで定義・管理。バージョン追跡と未定義モデルポリシー制御。
-- **仮想モデルエイリアス (Routing & Fallback)**:
-  - アプリ側コードを変更せずに、`fast` / `default` (`gpt-5.4-mini`)、`smart` (`claude-3-5-sonnet`)、`flash` (`gemini-1.5-flash`) などの共通エイリアスで裏側のモデルを柔軟に切り替え。
-- **リアルタイム通信**:
-  - `/v1/realtime` の WebSocket 双方向パススルー中継。
-- **メタデータ・透過タグ収集**:
-  - 事前マスタ定義なしで、`X-Environment`, `X-Feature`, `X-Tags` ヘッダーを自動収集し非同期構造化ログに付与。
-- **自律的バックグラウンド処理 & アラート**:
-  - 内蔵スケジューラーと分散ロックによる完全自律型の月次締めレポート集計・クォータ残量低下アラート・残高補正ジョブ（外部バッチ不要）。
-- **クラウドネイティブ運用**:
-  - `/healthz`（総合）、`/livez`（Liveness）、`/readyz`（Readiness）プローブによる Kubernetes / ECS 完全適合。
-  - `/metrics` による Prometheus パフォーマンス・コスト・キャッシュメトリクス公開。
-- **Scalar API ドキュメント & OpenAPI 3.1 自動生成**:
-  - Huma v2 により、最新の対話的 API ドキュメント（Scalar）と OpenAPI 3.1 スキーマを起動時に自動生成。
-
----
-
-## ストレージ構成
-
-Kura はマルチコンテナでの水平スケールと高スループットを実現するため、ストアの役割を「**コスト管理ストア**」と「**集計結果ストア**」の 2 つに分離している。
-
-```
-┌─────────────────────────────────────────────────────────────┐
-│                       Kura LLM Gateway                      │
-├──────────────────────────────┬──────────────────────────────┤
-│ コスト管理ストア (ホットパス)   │ 集計結果ストア (永続・分析)    │
-│ ・残枠の高速確認 (ソフトリミット)│ ・利用実績の正のデータ記録    │
-│ ・トークン・費用の加算        │ ・月次レポート集計・分散ロック │
-└──────────────┬───────────────┴──────────────┬───────────────┘
-               ▼                              ▼
-      [ SQLite / DynamoDB /          [ SQLite / DynamoDB /
-        Cosmos DB / Firestore /        Cosmos DB / Firestore ]
-        Valkey / Redis ]                      │
-               │                              │
-               └──────── 補正 (Reconcile) ────┘
-```
-
-### 推奨構成一覧
-
-| 用途 | 推奨構成 | 特徴 |
-| :--- | :--- | :--- |
-| **試用・開発・単一ノード** | **SQLite（既定）** | 外部 DB 不要。単一バイナリ・1 つのファイルで再起動後もデータが残る。 |
-| **マルチコンテナ（AWS）** | **DynamoDB** | 水平スケール、アトミック更新による高スループットと完全な永続性。 |
-| **マルチコンテナ（Azure）** | **Azure Cosmos DB** | NoSQL API によるアトミックパッチ更新とスケーラブルな時系列集計。 |
-| **マルチコンテナ（GCP）** | **Google Cloud Firestore** | マネージド NoSQL。アトミックインクリメントと分散トランザクション。 |
-| **マルチコンテナ・速度優先** | **Valkey / Redis**（コスト管理）+ 補正<br/>**DynamoDB / Cosmos DB / Firestore 等**（集計結果） | サブミリ秒の極低レイテンシーと定期補正による整合性維持。 |
-
-### 対応バックエンド詳細
-
-環境変数 `COST_STORE` および `USAGE_STORE` で各ストアの種別を独立して指定できる（未指定時は両方 `sqlite` が既定）。
-
-| 役割 | 対応バックエンド | 特徴・注意点 |
-| :--- | :--- | :--- |
-| **コスト管理ストア**<br/>(`COST_STORE`) | **sqlite** | **既定・単一ノード標準**。CGO 不要の純 Go 実装。単一インスタンス専用（マルチコンテナ不可）。 |
-| | **dynamodb** | **AWS 推奨**。アトミック更新による高スループットと完全な永続性を提供。 |
-| | **cosmosdb** | **Azure 推奨**。Partial Document Update (Patch) によるアトミック加算。 |
-| | **firestore** | **GCP 推奨**。`firestore.Increment` によるアトミック加算。 |
-| | **valkey** / **redis** | **超高速**。サブミリ秒の極低レイテンシー。下記の**補正機能**とセットで運用する。 |
-| **集計結果ストア**<br/>(`USAGE_STORE`) | **sqlite** | **既定・単一ノード標準**。単一ファイルに時系列利用実績・月次レポート・ロックを永続化。 |
-| | **dynamodb** | **AWS 推奨**。Single Table Design による時系列利用実績の永続化。 |
-| | **cosmosdb** | **Azure 推奨**。コンテナ分割または Single Container による集計とロック。 |
-| | **firestore** | **GCP 推奨**。コレクション別ドキュメント永続化と分散ロック。 |
-
-> [!NOTE]
-> - **SQLite の単一インスタンス制約**: SQLite はファイルロックを用いるため、複数コンテナからの同時マウント・並行書き込みには対応していない。マルチコンテナでスケールさせる場合は DynamoDB / Cosmos DB / Firestore または Valkey との組み合わせを使用すること。
-> - **不正な組み合わせの検知**: 起動時にストアの組み合わせを検証し、不正な構成（例: 集計結果ストアに Valkey / Redis を指定するなど、集計クエリが実行できない構成）は起動時に即座にエラーで終了（Fail-Fast）する。
-> - **`memory` 設定の廃止**: `memory` は本番設定の選択肢から外され、テスト専用パッケージへ移行した。環境変数で `memory` を指定すると起動を拒否する。
-
-### 補正 (Reconciliation) 機能
-
-コスト管理ストアに Valkey / Redis を使用する場合、インスタンスのフェイルオーバーや再起動によってメモリ上のカウンタが失われる可能性がある。Kura は集計結果ストアの実績データから当月の利用累計を再集計し、コスト管理ストアの残高を自動再構築・同期する補正機能を備えている。
-
-- **自動実行**: 起動時、および一定間隔（環境変数 `RECONCILE_INTERVAL_SECONDS`、デフォルト 300 秒）でバックグラウンド実行される。
-- **排他制御**: 複数コンテナが同時に補正を実行しないよう、集計結果ストアの分散ロック（DynamoDB / Cosmos DB / Firestore / SQLite ロック）を獲得して安全に実行する。
-- **手動実行**: 管理 API（`POST /v1/admin/jobs/reconcile`）から即時補正をトリガー可能である。
-
----
-
-## キャッシュ層 (Cache Layer)
-
-マルチコンテナ運用時（DynamoDB / Valkey 等）、ホットパスでのストア負荷を軽減し極低レイテンシーを実現するため、ストアインターフェースをラップする**キャッシュデコレーター**を内包している。
-
-※ SQLite バックエンド使用時は、単一ノード前提のためキャッシュ層は自動的にバイパスされる。
-
-### キャッシュ対象と仕様
-
-1. **遮断済みテナントのネガティブキャッシュ**
-   - ストアが「予算超過」と判定したテナントをローカルメモリに記憶し、以降のリクエストはストアへの問い合わせを行わずに即座に `429 Too Many Requests` で拒絶する。
-   - **保持期間 (TTL)**: **予算期間の終了時刻（当月末）と最大 TTL（`CACHE_NEGATIVE_TTL_SECONDS`、既定 300 秒）のうち短い方**。
-   - **即時無効化**: 同一インスタンスで Admin API による予算変更・リセットが行われた場合は、該当エントリを即時に無効化する。他コンテナへは TTL 経過後に反映される。
-2. **テナント / サービス設定の読み取りキャッシュ**
-   - 予算額や許可モデルなどの永続設定をローカルメモリにキャッシュ（`CACHE_CONFIG_TTL_SECONDS`、既定 60 秒）。Admin API 操作時に即時無効化される。
-3. **残枠（バランス）の読み取りキャッシュ**（**既定: オフ**）
-   - `CACHE_BALANCE_TTL_SECONDS` を指定することで、残枠確認の読み取りをキャッシュ可能。
-4. **加算のバッファリング / バッチ書き込み**（**既定: オフ**）
-   - `CACHE_BATCH_FLUSH_INTERVAL_SECONDS` を指定することで、コンテナ内で加算をまとめ、一定間隔でストアへ一括反映可能。
-   - **グレースフルシャットダウン**: SIGTERM 等の停止シグナル受信時に、バッファ内の未反映分を必ずストアへフラッシュする。
-
-### ソフトリミット超過幅の目安とリスク
-
-Kura は応答完了後に実測トークンからコストを加算する**ソフトリミット方式**を採用している。キャッシュ層を有効化した場合、超過幅の理論上の最大目安は以下の通りとなる：
-
-$$\text{最大超過幅} \approx \text{稼働コンテナ数} \times \text{設定TTL} \times \text{単位時間あたりの消費コスト}$$
-
-> [!WARNING]
-> - **バッチ書き込み時の過少集計リスク**: 加算バッチ書き込みを有効にしている状態でプロセスが `kill -9` やノード障害で異常終了した場合、バッファ内の未反映コストが失われて過少集計になりうる。厳密性を重視する場合はバッチ書き込みをオフ（既定値 `0`）のまま運用すること。
-
----
-
-## 料金表 (Pricing Table)
-
-モデルごとの利用単価はデータベースではなく、外部 **JSON ファイル**（`pricing.json`）で定義・管理する。
-
-### 仕様
-- **設定ファイルパス**: 環境変数 `PRICING_FILE`（デフォルト: `pricing.json`）で指定。起動時にスキーマ検証が行われ、不正なファイルは起動を拒絶する。
-- **単価項目**: 入力（`input_cost`）、出力（`output_cost`）、キャッシュ入力（`cached_input_cost`）、推論トークン（`reasoning_cost`）を 100 万トークンあたりの USD 単価で定義。
-- **フォールバック規則**: キャッシュ単価や推論単価が未定義のモデルは、それぞれ通常の入力単価・出力単価へ自動フォールバックする。
-- **バージョン追跡**: 料金表ファイル自体に `version`（適用日等）を持たせ、利用実績の記録時にその時点のバージョンを一緒に永続化する（後日の単価改定後も過去実績を正確に再現可能）。
-- **未定義モデルポリシー**: 環境変数 `UNKNOWN_MODEL_POLICY` で未定義モデル呼び出し時の挙動を設定可能。
-  - `warn`（デフォルト）: 警告ログを出力し、フォールバック単価（Input: $1.00 / Output: $3.00 per 1M）を適用して集計を継続。
-  - `reject`: `400 Bad Request` で即座にリクエストを拒絶。
-- **運用方針**: 全コンテナが同一の単価表を参照するよう、コンテナイメージへの焼き込みまたは Kubernetes ConfigMap / 共通ボリュームによるマウントを推奨する。
-
----
-
-## 仮想モデルエイリアス
-
-Kura ではリクエストモデル名に仮想エイリアスを指定することで、コードを変更することなく最適な物理モデルへルーティングできる。
-
-| エイリアス名 | 物理解決モデル | 経由プロバイダー | 主な用途・特徴 |
-| :--- | :--- | :--- | :--- |
-| `fast`, `default` | `gpt-5.4-mini` | Microsoft Foundry / Azure OpenAI | 高速応答、低コスト、一般的なチャット・分類 |
-| `smart`, `code` | `claude-3-5-sonnet` | Microsoft Foundry (Serverless API) | 高度な推論、コーディング、長文コンテキスト処理 |
-| `flash` | `gemini-1.5-flash` | Google Gemini | 超高速処理、マルチモーダル入力、軽量タスク |
-
-※ 物理モデル名（例: `gpt-4o`, `claude-3-5-sonnet`, `gemini-1.5-pro`, `anthropic.claude-3-5-sonnet-20240620-v1:0`）を直接指定した場合は、エイリアス変換を行わず指定モデルへ透過ルーティングされる。
-
----
-
-## アーキテクチャ
-
-```mermaid
-flowchart TD
-    Client["クライアント アプリケーション<br/>(SDK / Curl / WebApp)"]
-    
-    subgraph AuthLayer ["認証ゲートウェイ（任意。例: Tollgate / ALB / 自前プロキシ）"]
-        AUTH["API キー / JWT 認証<br/>テナント・サービス識別ヘッダー付与<br/>RPM レートリミット"]
-    end
-
-    subgraph Kura ["Kura — LLM Gateway (:8080)"]
-        direction TB
-        ROUTER["Huma v2 Router / ServeMux"]
-
-        subgraph Endpoints ["公開インターフェース"]
-            CHAT["POST /v1/chat/completions"]
-            REALTIME["GET /v1/realtime (WebSocket)"]
-            USAGE["GET /v1/usage"]
-            ADMIN["POST /v1/admin/*"]
-            HEALTH["GET /healthz, /livez, /readyz"]
-            METRICS["GET /metrics"]
-        end
-
-        subgraph CoreLogic ["コア制御 (UseCase)"]
-            ALIAS["仮想モデル・ルーティング"]
-            QUOTA["クォータ & 予算ガード (429)"]
-            PRICING["JSON 単価表エンジン"]
-            STREAM["SSE Usage インターセプター"]
-        end
-
-        subgraph CacheLayer ["キャッシュ層 (デコレーター)"]
-            NEG_CACHE["ネガティブキャッシュ (遮断済み)"]
-            CFG_CACHE["設定キャッシュ (TTL 60s)"]
-            BATCH_BUF["加算バッチバッファ (Optional)"]
-        end
-
-        subgraph StorageLayer ["ストレージ層 (役割分離)"]
-            COST_STORE["コスト管理ストア (ホットパス)<br/>SQLite / DynamoDB / Cosmos DB / Firestore / Valkey"]
-            USAGE_STORE["集計結果ストア (永続)<br/>SQLite / DynamoDB / Cosmos DB / Firestore"]
-            CRON["自律スケジューラー (月次締め・補正)"]
-        end
-    end
-
-    subgraph Providers ["外部 LLM プロバイダー"]
-        AZURE["Microsoft Foundry / Azure OpenAI"]
-        GEMINI["Google Gemini (AI Studio)"]
-        BEDROCK["Amazon Bedrock (bedrock-mantle)"]
-        MOCK["統合モックサーバー (:8090)"]
-    end
-
-    Client -.->|"前段なし直接接続 (プライベート環境)"| ROUTER
-    Client -->|"Authorization: Bearer <key>"| AUTH
-    AUTH -->|"X-Service-ID / X-Tenant-ID 付与"| ROUTER
-    ROUTER --> Endpoints
-    CHAT --> ALIAS --> QUOTA --> STREAM
-    QUOTA <-->|"ネガティブ判定 / キャッシュ"| CacheLayer
-    CacheLayer <-->|"残枠確認 / アトミック加算"| COST_STORE
-    STREAM -->|"利用実績記録"| USAGE_STORE
-    STREAM -->|"リバースプロキシ"| Providers
-    CRON <-->|"実績から残高補正"| COST_STORE
-    CRON <-->|"集計・分散ロック"| USAGE_STORE
-```
-
----
-
-## ディレクトリ構成
-
-```
-kura/
-├── cmd/
-│   ├── server/                     # Gateway 本体エントリーポイント (main.go)
-│   └── mock_server/                # ローカル検証用モック LLM サーバー
-├── internal/
-│   ├── delivery/
-│   │   └── http/                   # HTTP ハンドラ、Huma v2 定義、ミドルウェア
-│   ├── domain/
-│   │   ├── entity/                 # ドメインエンティティ、価格エンジン (pricing.go)
-│   │   ├── repository/             # CostStore / UsageStore インターフェース
-│   │   └── service/                # プロバイダーアダプターインターフェース
-│   ├── infrastructure/
-│   │   ├── adapter/                # プロバイダーアダプター (OpenAI / Azure / Bedrock)
-│   │   ├── cache/                  # キャッシュ層デコレーター (CachedCostStore)
-│   │   ├── config/                 # 環境変数設定ローダー (config.go)
-│   │   ├── dynamodb/               # DynamoDB ストア実装
-│   │   ├── logger/                 # 非同期バッファリング構造化ロガー
-│   │   ├── metrics/                # Prometheus メトリクスコレクター
-│   │   ├── notifier/               # アプリ内通知・ログ出力アダプター
-│   │   ├── postgres/               # PostgreSQL ストア実装
-│   │   ├── proxy/                  # LLM リバースプロキシ & ストリーミング処理
-│   │   ├── scheduler/              # 自律 Cron & 補正スケジューラー
-│   │   ├── sqlite/                 # SQLite ストア実装 (純 Go / CGO 不要)
-│   │   ├── store/                  # ストアファクトリ & 組み合わせ検証
-│   │   ├── valkey/                 # Valkey / Redis コストストア実装
-│   │   └── websocket/              # Realtime WebSocket プロキシ
-│   └── usecase/                    # ビジネスロジック (Auth, Chat, Admin, Batch)
-├── docs/                           # 詳細仕様ドキュメント群
-├── deploy/
-│   └── monitoring/                 # 監視スタック設定 (Prometheus / Grafana ダッシュボード)
-├── http/                           # API 動作検証用 REST Client テストスイート (test.http)
-├── pricing.json                    # モデル別単価定義ファイル
-├── Dockerfile                      # Gateway マルチステージビルド定義
-├── Dockerfile.mock                 # モックサーバービルド定義
-├── compose.yaml                    # ローカル開発・検証用 Compose 定義 (既定: SQLite)
-├── CONTRIBUTING.md                 # コントリビューション & CI/CD ガイド
-├── CHANGELOG.md                    # 変更履歴
-└── SECURITY.md                     # セキュリティポリシー
-```
-
----
-
-## API エンドポイント一覧
-
-### 公開 API (サービス向け)
-
-| パス | メソッド | 認証 | 概要 |
-| :--- | :---: | :---: | :--- |
-| `/v1/chat/completions` | `POST` | 共有シークレット (`X-Gateway-Secret`)<br/>+ ヘッダー信頼 (`X-Service-ID`, `X-Tenant-ID`) | OpenAI 互換チャット補完 (同期 / SSE ストリーミング) |
-| `/v1/realtime` | `GET` | 共有シークレット (`X-Gateway-Secret`)<br/>+ ヘッダー信頼 (`X-Service-ID`, `X-Tenant-ID`) | OpenAI Realtime API (WebSocket 双方向パススルー) |
-| `/v1/usage` | `GET` | 共有シークレット (`X-Gateway-Secret`)<br/>+ ヘッダー信頼 (`X-Service-ID`, `X-Tenant-ID`) | テナント月次利用量・残予算枠の照会 |
-
-### 管理 API (Admin)
-
-| パス | メソッド | 認証 | 概要 |
-| :--- | :---: | :---: | :--- |
-| `/v1/admin/usage` | `GET` | Bearer キー (`ADMIN_API_KEY`) | サービス別月次利用実績およびモデル別内訳の照会 |
-| `/v1/admin/limits` | `POST` | Bearer キー (`ADMIN_API_KEY`) | テナントクォータ・月次予算上限・課金プランの設定 |
-| `/v1/admin/jobs/run` | `POST` | Bearer キー (`ADMIN_API_KEY`) | 定期バッチジョブ（月次締め・アラート）の手動即時実行 |
-| `/v1/admin/jobs/reconcile` | `POST` | Bearer キー (`ADMIN_API_KEY`) | Valkey/Redis コストストア残高の集計結果ストアからの手動補正実行 |
-| `/v1/admin/notifications` | `GET` | Bearer キー (`ADMIN_API_KEY`) | アプリ内通知一覧（月次レポート・予算警告）の取得 |
-
-### 運用・システム API
-
-| パス | メソッド | 認証 | 概要 |
-| :--- | :---: | :---: | :--- |
-| `/healthz` | `GET` | 不要 | 総合ヘルスチェック |
-| `/livez` | `GET` | 不要 | **Liveness プローブ**: プロセス生存監視 (外部依存なし) |
-| `/readyz` | `GET` | 不要 | **Readiness プローブ**: ストレージ疎通・トラフィック受入監視 |
-| `/metrics` | `GET` | 不要 | **Prometheus メトリクス**: レイテンシー・トークン数・コスト・キャッシュ照会 |
-| `/docs` | `GET` | 不要 | **Scalar UI API ドキュメント** |
-| `/openapi` | `GET` | 不要 | **OpenAPI 3.1 JSON スキーマ** |
-
----
-
-## 環境変数設定
-
-Kura は起動時に以下の環境変数を読み込んで動作する。
-
-| 変数名 | デフォルト値 | 必須 | 説明 |
-| :--- | :--- | :---: | :--- |
-| `GATEWAY_SHARED_SECRET` | 空文字 | **必須** | 信頼するゲートウェイとの共有シークレット（32 文字以上必須。未設定時は起動拒否） |
-| `GATEWAY_SHARED_SECRET_PREVIOUS` | 空文字 | 任意 | ローテーション用の旧シークレット（32 文字以上。新旧両方を並行して受け付け） |
-| `GATEWAY_SECRET_HEADER` | `X-Gateway-Secret` | 任意 | 共有シークレットを受信する HTTP ヘッダー名 |
-| `INSECURE_NO_GATEWAY_AUTH` | `false` | 任意 | `true` の場合、共有シークレットの検証なしで起動（**開発・検証専用**。起動時に警告出力） |
-| `PORT` | `8080` | 任意 | HTTP サーバー待受ポート番号 |
-| `AWS_REGION` | `ap-northeast-1` | 任意 | AWS リージョン |
-| `COST_STORE` | `sqlite` | 任意 | コスト管理ストア種別 (`sqlite` / `dynamodb` / `cosmosdb` / `firestore` / `valkey` / `redis`) |
-| `USAGE_STORE` | `sqlite` | 任意 | 集計結果ストア種別 (`sqlite` / `dynamodb` / `cosmosdb` / `firestore`) |
-| `SQLITE_PATH` | `./data/kura.db` | 任意 | SQLite データベースファイルパス |
-| `CACHE_ENABLED` | `true` | 任意 | キャッシュ層の有効化フラグ (SQLite では自動バイパス) |
-| `CACHE_NEGATIVE_TTL_SECONDS` | `300` | 任意 | 遮断済みテナントのネガティブキャッシュ最大 TTL (秒) |
-| `CACHE_CONFIG_TTL_SECONDS` | `60` | 任意 | テナント/サービス永続設定の読み取りキャッシュ TTL (秒) |
-| `CACHE_BALANCE_TTL_SECONDS` | `0` | 任意 | 残枠（バランス）読み取りキャッシュ TTL (秒、`0` で無効) |
-| `CACHE_BATCH_FLUSH_INTERVAL_SECONDS` | `0` | 任意 | 加算バッチ書き込みフラッシュ間隔 (秒、`0` で即時反映) |
-| `DYNAMODB_ENDPOINT` | 空文字 | 任意 | DynamoDB エンドポイント URL (ローカル開発時: `http://dynamodb:8000`) |
-| `DYNAMODB_TABLE_NAME` | `KuraUsage` | 任意 | 利用実績・クォータ管理用 DynamoDB テーブル名 |
-| `COSMOSDB_ENDPOINT` | 空文字 | 任意 | Azure Cosmos DB エンドポイント URL |
-| `COSMOSDB_KEY` | 空文字 | 任意 | Azure Cosmos DB プライマリキー |
-| `COSMOSDB_CONNECTION_STRING` | 空文字 | 任意 | Azure Cosmos DB 接続文字列 |
-| `COSMOSDB_DATABASE` | `kura` | 任意 | Azure Cosmos DB データベース名 |
-| `COSMOSDB_CONTAINER` | `usage` | 任意 | Azure Cosmos DB コンテナ名 |
-| `FIRESTORE_PROJECT_ID` | 空文字 | 任意 | Google Cloud Firestore GCP プロジェクト ID |
-| `FIRESTORE_DATABASE` | `(default)` | 任意 | Google Cloud Firestore データベース ID |
-| `VALKEY_URL` | 空文字 | 任意 | Valkey / Redis 接続 URL (`redis://localhost:6379/0`) |
-| `PRICING_FILE` | `pricing.json` | 任意 | モデル別単価表 JSON ファイルパス |
-| `UNKNOWN_MODEL_POLICY` | `warn` | 任意 | 単価表未定義モデルの扱い (`warn`: デフォルト単価でフォールバック / `reject`: 400 で遮断) |
-| `RECONCILE_INTERVAL_SECONDS` | `300` | 任意 | Valkey/Redis 利用時の残高補正ジョブ実行間隔 (秒) |
-| `MICROSOFT_FOUNDRY_ENDPOINT` | 空文字 | 任意 | Microsoft Foundry / Azure OpenAI ベース URL (`AZURE_OPENAI_ENDPOINT` でも指定可) |
-| `MICROSOFT_FOUNDRY_API_KEY` | 空文字 | 任意 | Microsoft Foundry / Azure OpenAI API キー (`AZURE_OPENAI_API_KEY` でも指定可) |
-| `MICROSOFT_FOUNDRY_API_VERSION` | `2024-02-15-preview` | 任意 | Microsoft Foundry / Azure OpenAI API バージョン |
-| `MICROSOFT_FOUNDRY_DEFAULT_DEPLOYMENT` | 空文字 | 任意 | デフォルトデプロイメントモデル名 |
-| `MICROSOFT_FOUNDRY_ENDPOINT_JAPAN` | 空文字 | 任意 | 日本国内限定ルーティング用エンドポイント (`X-Data-Residency: japan` 指定時に使用) |
-| `BEDROCK_API_KEY` | 空文字 | 任意 | Amazon Bedrock API キー |
-| `BEDROCK_REGION` | `us-east-1` | 任意 | Amazon Bedrock リージョン |
-| `BEDROCK_ENDPOINT` | 空文字 | 任意 | Amazon Bedrock Mantle エンドポイント (未指定時は `https://bedrock-mantle.{region}.api.aws/v1`) |
-| `GEMINI_API_KEY` | 空文字 | 任意 | Google Gemini API キー |
-| `GEMINI_BASE_URL` | `https://generativelanguage.googleapis.com` | 任意 | Google Gemini API ベース URL |
-| `DEFAULT_TOKEN_QUOTA` | `1000000` | 任意 | 新規テナント初期月間トークン上限 (デフォルト100万トークン) |
-| `DEFAULT_BILLING_TYPE` | `payg` | 任意 | デフォルト課金タイプ (`payg`: 従量課金 / `capped`: 上限到達時遮断) |
-| `LOG_CHANNEL_BUFFER_SIZE` | `10000` | 任意 | 非同期ロガーのメモリバッファキューサイズ |
-| `ADMIN_API_KEY` | 空文字 | 任意 | 管理者マスター API キー (未設定時は管理 API を 401 で遮断) |
-| `ENABLE_INTERNAL_CRON` | `true` | 任意 | 内蔵スケジューラー (月次締め・毎時アラート・定期補正) の有効化フラグ |
-| `ENFORCE_TOLLGATE_AUTH` | `false` | 任意 | `true` の場合、API キー識別ヘッダー (`X-Key-ID`) 欠落リクエストを 401 で拒絶 |
-| `DOCS_PATH` | `/docs` | 任意 | Scalar UI ドキュメントの公開パス (空文字 / `none` / `off` で無効化) |
-| `OPENAPI_PATH` | `/openapi` | 任意 | OpenAPI 3.1 スキーマの公開パス (空文字 / `none` / `off` で無効化) |
-
----
-
-## クイックスタート
-
-### 前提条件
-- [Go](https://go.dev/) 1.24 以上
-- [Docker](https://www.docker.com/) または [nerdctl](https://github.com/containerd/nerdctl) / Docker Compose
-
-### 1. リポジトリのクローン & 設定準備
 ```bash
 git clone https://github.com/kanmon-hq/kura.git
 cd kura
-cp .env.example .env  # 必要に応じてシークレットや環境変数を編集
-```
-
-### 2. Docker Compose での最短起動 (SQLite 既定)
-`compose.yaml` はローカル開発用に `INSECURE_NO_GATEWAY_AUTH=true` が指定されているため、シークレット生成なしで即座に起動する（データ用ボリュームをマウントした SQLite 構成）。
-
-```bash
+cp .env.example .env
 docker compose up -d --build
 ```
 
-マルチコンテナ構成（DynamoDB や PostgreSQL、Valkey）やモニタリングスタック（Prometheus & Grafana）を起動する場合はプロファイルを指定する：
+Kura starts on `http://localhost:8080` with an embedded SQLite database (`/data/kura.db`) and a mock LLM upstream (`http://localhost:8090`). Interactive Scalar API docs are available at `http://localhost:8080/docs`.
+
+### Option 2: `docker run` One-Liner (Real Upstream Provider)
+
+Build locally (or use your own image) and run with a single command:
+
 ```bash
-# DynamoDB Local 構成で起動
-docker compose --profile dynamodb up -d --build
+docker build -t kura:local .
 
-# Valkey + PostgreSQL 構成で起動
-docker compose --profile valkey --profile postgres up -d --build
-
-# モニタリングスタック (Prometheus & Grafana) を併せて起動
-docker compose --profile monitor up -d --build
-```
-
-### 3. Docker 単体での最短起動
-
-**本番 / 通常モード (共有シークレットを設定して起動)**:
-```bash
-docker run -d -p 8080:8080 \
-  -e GATEWAY_SHARED_SECRET="a1b2c3d4e5f60718293a4b5c6d7e8f90123456789abcdef0123456789abcdef0" \
-  -v kura-data:/data ghcr.io/kanmon-hq/kura:latest
-```
-
-**開発・検証モード (シークレット検証をバイパス)**:
-```bash
-docker run -d -p 8080:8080 \
+docker run --rm -p 8080:8080 \
   -e INSECURE_NO_GATEWAY_AUTH=true \
-  -v kura-data:/data ghcr.io/kanmon-hq/kura:latest
+  -e GEMINI_API_KEY="your-gemini-api-key" \
+  kura:local
 ```
 
-### 4. Go 単体での起動
+> For production, disable `INSECURE_NO_GATEWAY_AUTH` and set `GATEWAY_SHARED_SECRET` to a 32+ character random string (`openssl rand -hex 32`).
+
+### Option 3: Single Binary / `go run` (Zero External Dependencies)
+
 ```bash
-# 開発時 (バイパスフラグで起動)
-INSECURE_NO_GATEWAY_AUTH=true go run ./cmd/server
-
-# または共有シークレットを指定して起動
-GATEWAY_SHARED_SECRET="a1b2c3d4e5f60718293a4b5c6d7e8f90123456789abcdef0123456789abcdef0" go run ./cmd/server
+# Run directly with embedded pure-Go SQLite (./data/kura.db)
+INSECURE_NO_GATEWAY_AUTH=true \
+MICROSOFT_FOUNDRY_ENDPOINT="https://your-resource.openai.azure.com/openai/v1" \
+MICROSOFT_FOUNDRY_API_KEY="your-azure-api-key" \
+go run ./cmd/server
 ```
-※ 既定で `./data/kura.db` に SQLite データベースが自動生成され、再起動後もデータが保持される。
 
-起動後、以下のエンドポイントへアクセス可能である：
-- **Kura Gateway**: `http://localhost:8080`
-- **Scalar API ドキュメント**: `http://localhost:8080/docs`
-- **OpenAPI 3.1 仕様書**: `http://localhost:8080/openapi`
-- **統合 LLM モックサーバー**: `http://localhost:8090`
-- **Prometheus UI**（`--profile monitor` 起動時）: `http://localhost:9090`
-- **Grafana ダッシュボード**（`--profile monitor` 起動時）: `http://localhost:3000`（匿名管理者ログイン対応）
+### Connect with Standard OpenAI SDKs
+
+Point any existing OpenAI SDK's `base_url` to Kura and pass `X-Service-ID` and `X-Tenant-ID` headers (plus `X-Gateway-Secret` in production):
+
+**Python (`openai` SDK):**
+
+```python
+from openai import OpenAI
+
+client = OpenAI(
+    base_url="http://localhost:8080/v1",
+    api_key="unused",  # Required non-empty by SDK; Kura uses gateway/provider auth
+    default_headers={
+        "X-Service-ID": "billing-app",
+        "X-Tenant-ID": "tenant-acme",
+        # "X-Gateway-Secret": "your-32-char-gateway-shared-secret",
+    },
+)
+
+stream = client.chat.completions.create(
+    model="fast",  # Virtual alias defined in pricing.json (e.g. gpt-5.4-mini)
+    messages=[{"role": "user", "content": "Summarize this invoice."}],
+    stream=True,
+)
+for chunk in stream:
+    if chunk.choices and chunk.choices[0].delta.content:
+        print(chunk.choices[0].delta.content, end="", flush=True)
+```
+
+**TypeScript / Node.js (`openai` SDK):**
+
+```typescript
+import OpenAI from "openai";
+
+const client = new OpenAI({
+  baseURL: "http://localhost:8080/v1",
+  apiKey: "unused",
+  defaultHeaders: {
+    "X-Service-ID": "billing-app",
+    "X-Tenant-ID": "tenant-acme",
+    // "X-Gateway-Secret": "your-32-char-gateway-shared-secret",
+  },
+});
+
+const completion = await client.chat.completions.create({
+  model: "gpt-4o",
+  messages: [{ role: "user", content: "Hello from Kura!" }],
+});
+console.log(completion.choices[0].message.content);
+```
 
 ---
 
-## API 利用例
+## Why Kura? Comparison with LiteLLM & Portkey
 
-### 1. 共有シークレット付き呼び出し例 (本番・ゲートウェイ経由)
+| Dimension | **Kura** | **LiteLLM Proxy** | **Portkey (Self-hosted Gateway)** |
+| :--- | :--- | :--- | :--- |
+| **Language & Runtime** | **Pure Go** (`CGO_ENABLED=0`) | Python (FastAPI / Uvicorn) | TypeScript / Node.js |
+| **Single Binary** | **Yes** (single static binary / Alpine image) | No (Python runtime + pip dependencies) | No (Node.js runtime + npm packages) |
+| **Memory Footprint** | **~12.5 MB** heap after 1M requests | ~300 MB–1 GB+ per worker | ~100–300 MB+ per instance |
+| **SSE Streaming Concurrency** | **22,866 req/s** (unbuffered goroutine streaming) | Limited by Python workers & event loop | Node.js single-threaded event loop |
+| **Database / Infra Dependencies** | **Zero** (embedded SQLite) or **DynamoDB** / Cosmos DB / Firestore / Valkey | PostgreSQL + Prisma (+ optional Redis) | Stateless OSS core (external DB/UI for governance) |
+| **Per-Tenant Budget Guard** | **Built-in** monthly USD soft-limit per service & tenant + negative cache + async coalesced metering | Built-in virtual keys & budgets (requires Postgres) | Commercial / Enterprise platform features |
+| **Target Providers** | Microsoft Foundry / Azure OpenAI, Amazon Bedrock (`bedrock-mantle` & Anthropic `/v1/messages`), Google Gemini | 100+ providers (broad coverage) | 200+ providers |
+| **Operational Complexity** | **Minimal** (no DB migrations, built-in cron & Prometheus `/metrics`) | High (Postgres schema migrations, multi-worker tuning) | Medium (Node runtime + external telemetry/billing stack) |
 
-ヘッダーに `X-Gateway-Secret`、`X-Service-ID`、`X-Tenant-ID` を付与してリクエストを送信する。
+### Reference Benchmark Results
 
-```bash
-# チャット補完 (OpenAI 互換・仮想モデル fast 指定・SSE ストリーミング)
-curl -X POST http://localhost:8080/v1/chat/completions \
-  -H "X-Gateway-Secret: a1b2c3d4e5f60718293a4b5c6d7e8f90123456789abcdef0123456789abcdef0" \
-  -H "X-Service-ID: payment-service" \
-  -H "X-Tenant-ID: tenant-corp-a" \
-  -H "X-Environment: staging" \
-  -H "X-Feature: summarize" \
-  -H "Content-Type: application/json" \
-  -d '{
-    "model": "fast",
-    "messages": [
-      {"role": "system", "content": "You are a helpful assistant."},
-      {"role": "user", "content": "こんにちは！"}
-    ],
-    "stream": true
-  }'
+Measured on `Go 1.27.1` / `Windows amd64` / `AMD Ryzen 9 7950X (16-Core)` using Kura's built-in [`cmd/bench`](cmd/bench/main.go) in-process mode (`MemoryStore` + `httptest.NewServer` mock upstream + `X-Gateway-Secret` auth enabled):
+
+| Workload | Requests | Concurrency | Total Time | Throughput (RPS) | Latency (p50 / p99 / Max) | Memory Alloc (After) | Goroutines (After) |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **Non-Streaming** (`/v1/chat/completions`) | `1,000,000` | `200` | `19.509s` | **`51,258.36 req/s`** | `2.53ms` / `16.82ms` / `51.07ms` | `12.53 MB` | `1,234` |
+| **SSE Streaming** (`/v1/chat/completions`, `stream: true`) | `100,000` | `200` | `4.373s` | **`22,866.84 req/s`** | `5.31ms` / `29.37ms` / `62.56ms` | `12.22 MB` | `1,105` |
+
+> Success rate was `100.00%` (`0` failures) in both runs.
+
+---
+
+## Migrate from LiteLLM
+
+Teams running LiteLLM Proxy in production often hit high container memory usage (especially on AWS ECS Fargate), PostgreSQL/Prisma migration overhead, or Python worker saturation under concurrent SSE streams. Kura replaces LiteLLM Proxy with a single Go binary while keeping your application code on standard OpenAI SDKs.
+
+### Why Migrate from LiteLLM to Kura
+
+- **Drastic memory & compute reduction**: Run on minimal Fargate tasks (`0.25 vCPU / 512 MB`) instead of multi-GB Python worker pools.
+- **No PostgreSQL management**: Use **Amazon DynamoDB** (on-demand Single-Table Design with atomic counters) for multi-container scale-out, or embedded pure-Go **SQLite** for single-node deployments.
+- **Single binary operations**: Zero runtime dependencies, zero ORM migrations, built-in Prometheus `/metrics`, `/livez`, `/readyz`, OpenAPI 3.1 + Scalar UI, and internal cron jobs for monthly settlement & alerts.
+- **Clean security boundary**: Delegates end-user API key auth and RPM rate limiting to your existing API gateway (e.g., Envoy, Kong, AWS API Gateway, or [Tollgate](https://github.com/kanmon-hq/tollgate)) and verifies gateway trust via constant-time `X-Gateway-Secret`.
+
+### Code Comparison: Before vs. After
+
+**Before (LiteLLM Proxy + OpenAI SDK):**
+
+```python
+from openai import OpenAI
+
+# Requires LiteLLM Proxy + PostgreSQL + virtual key provisioning
+client = OpenAI(
+    base_url="http://litellm-proxy:4000/v1",
+    api_key="sk-litellm-virtual-key",
+)
+
+resp = client.chat.completions.create(
+    model="gpt-4o",
+    messages=[{"role": "user", "content": "Hello"}],
+    stream=True,
+)
 ```
-※ `INSECURE_NO_GATEWAY_AUTH=true` で起動している場合は `X-Gateway-Secret` なしでもリクエスト可能。
 
-### 2. 前段ゲートウェイ併用例 (Tollgate / Proxy による構成例)
+**After (Kura + Standard OpenAI SDK):**
 
-エンドユーザーの API キー検証や RPM レートリミットは前段ゲートウェイ側で実施する。前段ゲートウェイが認証成功後に `X-Gateway-Secret` と `X-Tenant-ID` を注入して Kura へリバースプロキシする。
+```python
+from openai import OpenAI
 
-```bash
-# クライアントからゲートウェイへのリクエスト
-curl -X POST http://localhost:8000/llm/v1/chat/completions \
-  -H "Authorization: Bearer tlge_live_9a8b7c6d..." \
-  -H "Content-Type: application/json" \
-  -d '{
-    "model": "smart",
-    "messages": [
-      {"role": "user", "content": "Hello via API Gateway and Kura!"}
-    ]
-  }'
+# Single Go binary backed by SQLite or DynamoDB — no Postgres required
+client = OpenAI(
+    base_url="http://kura:8080/v1",
+    api_key="unused",
+    default_headers={
+        "X-Gateway-Secret": "your-32-char-gateway-shared-secret",
+        "X-Service-ID": "my-service",
+        "X-Tenant-ID": "tenant-123",
+    },
+)
+
+resp = client.chat.completions.create(
+    model="gpt-4o",
+    messages=[{"role": "user", "content": "Hello"}],
+    stream=True,
+)
 ```
-> [!NOTE]
-> ゲートウェイ製品側で Kura へのプロキシ転送時に固定ヘッダー（`X-Gateway-Secret`）を付与し、クライアントから持ち込まれた同名ヘッダーを除去・上書きする設定を行うこと（Tollgate 等の連携設定については後述の調査結果または各製品ドキュメントを参照）。
 
-### 3. テナント別クォータ・課金プラン設定 (Admin API)
+---
+
+## Architecture & Features
+
+### Request Lifecycle
+
+```text
+[ Client / App / Upstream Auth Gateway (Tollgate, Kong, Envoy, BFF) ]
+        │  X-Gateway-Secret, X-Service-ID, X-Tenant-ID, X-Data-Residency
+        ▼
+┌────────────────────────────────────────────────────────────────────┐
+│                         Kura (Go Binary)                           │
+│                                                                    │
+│  1. Gateway Auth     : Constant-time X-Gateway-Secret verification │
+│                        (supports CURRENT + PREVIOUS rotation)      │
+│  2. Budget Guard     : Negative Cache → Service Limit → Tenant     │
+│                        Limit (JST monthly USD soft-limit; 429)     │
+│  3. Intelligent      : Model alias resolution (pricing.json) →     │
+│     Routing          : Priority pool + Data Residency + Circuit    │
+│                        Breaker failover (429 / 503 / 504)          │
+│  4. Streaming Proxy  : Unbuffered SSE passthrough + real-time      │
+│                        usage extraction from final chunk           │
+│  5. Coalesced        : PricingEngine USD calculation → in-memory   │
+│     Metering         : coalesced flush → CostStore & UsageStore    │
+└──────────────┬─────────────────────────────────────┬───────────────┘
+               │                                     │
+               ▼                                     ▼
+  [ Upstream LLM Providers ]           [ CostStore & UsageStore ]
+  • Microsoft Foundry / Azure OpenAI   • SQLite (single-node default)
+  • Amazon Bedrock (Mantle & Claude)   • Amazon DynamoDB (Single-Table)
+  • Google Gemini (AI Studio)          • Azure Cosmos DB / Firestore
+                                       • Valkey / Redis (CostStore)
+```
+
+### Per-Tenant & Per-Service Budget Guard
+
+Kura enforces monthly USD budgets using a **soft-limit** model aligned to **Japan Standard Time (`JST`, `UTC+9`)** calendar months (`YYYY-MM`):
+
+1. **Pre-request check (`AuthUseCase.AuthenticateRequest`)**:
+   - Checks the in-memory **negative cache** (`CachedCostStore`) for already-blocked tenants (O(1) fast rejection).
+   - Evaluates the **service-level monthly USD limit** (`cost_limit`), then the **tenant-level monthly USD limit** if configured.
+   - If `current_cost >= cost_limit` (when `cost_limit > 0`), immediately rejects with `429 Too Many Requests` (`quota_exceeded`) without calling the upstream LLM.
+2. **Post-response metering (`LLMProxy.recordUsage`)**:
+   - Extracts actual `prompt_tokens`, `completion_tokens`, cached input tokens, and reasoning tokens from the JSON response or the final SSE chunk.
+   - Calculates exact USD cost via `pricing.json` (`input_cost`, `output_cost`, `cached_input_cost`, `reasoning_cost` per 1M tokens).
+   - Aggregates deltas in an in-memory coalescing buffer and flushes asynchronously via a bounded worker pool to `CostStore.IncrementCost` and `UsageStore.RecordUsage` (drained cleanly on graceful shutdown via `LLMProxy.Close()`).
+3. **Transparent response headers**:
+   - Every proxied response includes `X-Billing-Type`, `X-Quota-Limit-Tokens`, `X-Quota-Remaining-Tokens`, `X-Monthly-Usage-Tokens`, `X-Monthly-Usage-Cost`, and `X-Request-ID`.
+
+Configure a tenant or service limit via the Admin API:
 
 ```bash
 curl -X POST http://localhost:8080/v1/admin/limits \
   -H "Authorization: Bearer ${ADMIN_API_KEY}" \
   -H "Content-Type: application/json" \
   -d '{
-    "service_id": "payment-service",
-    "tenant_id": "tenant-corp-a",
+    "service_id": "billing-app",
+    "tenant_id": "tenant-acme",
     "cost_limit": 100.0,
     "billing_type": "capped"
   }'
 ```
 
+### Supported API Endpoints
+
+| Category | Method & Path | Auth | Description |
+| :--- | :--- | :--- | :--- |
+| **LLM Proxy** | `POST /v1/chat/completions` | Gateway + Tenant | OpenAI-compatible chat completions (non-streaming & unbuffered SSE streaming, virtual aliases, failover) |
+| **LLM Proxy** | `POST /v1/messages` | Gateway + Tenant | Anthropic Messages API passthrough to Amazon Bedrock (streaming, tool use, prompt caching) |
+| **LLM Proxy** | `POST /v1/embeddings` | Gateway + Tenant | OpenAI-compatible embeddings with budget guard, data residency, and zero-body logging |
+| **LLM Proxy** | `GET /v1/realtime` | Gateway + Tenant | Bidirectional WebSocket passthrough for Azure OpenAI Realtime API |
+| **Self-Service** | `GET /v1/usage` | Gateway + Tenant | Real-time monthly token/cost usage and remaining quota for caller's service/tenant |
+| **Self-Service** | `GET /v1/service/usage` | Gateway + Service | Monthly usage report & model/tenant breakdown for `X-Service-ID` (rejects tenant-scoped requests with `403`) |
+| **Self-Service** | `GET /v1/service/tenants` | Gateway + Service | List tenants registered under `X-Service-ID` (rejects tenant-scoped requests with `403`) |
+| **Self-Service** | `DELETE /v1/service/tenants/{tenant_id}` | Gateway + Service | Idempotent physical deletion of tenant configs, counters, and usage under `X-Service-ID` |
+| **Admin API** | `GET /v1/admin/usage` | `Bearer ADMIN_API_KEY` | Service monthly usage report (`?service_id=...&month=YYYY-MM`) |
+| **Admin API** | `POST /v1/admin/limits` | `Bearer ADMIN_API_KEY` | Set service/tenant monthly `cost_limit` (USD) and `billing_type` (`payg` / `capped`) |
+| **Admin API** | `GET /v1/admin/services` | `Bearer ADMIN_API_KEY` | List all registered services and parent budget configs |
+| **Admin API** | `GET /v1/admin/services/{service_id}/tenants` | `Bearer ADMIN_API_KEY` | List all tenants under a service |
+| **Admin API** | `DELETE /v1/admin/services/{service_id}` | `Bearer ADMIN_API_KEY` | Idempotent physical deletion of a service and all its tenant records |
+| **Admin API** | `DELETE /v1/admin/services/{service_id}/tenants/{tenant_id}` | `Bearer ADMIN_API_KEY` | Idempotent physical deletion of a tenant |
+| **Admin API** | `POST /v1/admin/jobs/run` | `Bearer ADMIN_API_KEY` | Manually trigger `monthly_settlement` / `monthly_report`, `quota_alert`, or `reconcile` |
+| **Admin API** | `POST /v1/admin/jobs/reconcile` | `Bearer ADMIN_API_KEY` | Rebuild/reconcile `CostStore` counters from `UsageStore` |
+| **Admin API** | `GET /v1/admin/notifications` | `Bearer ADMIN_API_KEY` | List in-app budget alerts and monthly settlement notifications (`?limit=20`) |
+| **Operations** | `GET /livez`, `/readyz`, `/healthz`, `/metrics`, `/docs`, `/openapi` | None | Kubernetes/ECS probes, Prometheus metrics, Scalar UI, OpenAPI 3.1 schema |
+
+### Supported LLM Providers & Routing
+
+- **Microsoft Foundry / Azure OpenAI**: Supports Azure OpenAI v1 (`/openai/v1/chat/completions`), Model Catalog / Serverless (`*.models.ai.azure.com`, `*.services.ai.azure.com`), and deployment URLs. Supports Japan-only routing via `X-Data-Residency: japan` (`MICROSOFT_FOUNDRY_ENDPOINT_JAPAN` or `endpoints.json`).
+- **Amazon Bedrock**: Supports OpenAI-compatible `bedrock-mantle` (`/v1/chat/completions`) and native Anthropic Messages API passthrough (`POST /v1/messages`).
+- **Google Gemini (Google AI Studio)**: Routes via Google's official OpenAI-compatible endpoint (`/v1beta/openai/chat/completions`).
+- **Failover & Circuit Breaker**: Automatically fails over across priority-ordered candidates in `endpoints.json` on `429`, `503`, `504`, or connection errors with cooldown tracking.
+
+### Storage Architecture & DynamoDB Schema
+
+Kura separates storage into **CostStore** (hot-path quota checks & atomic cost increments) and **UsageStore** (persistent monthly reports, model breakdowns, notifications, and distributed cron locks):
+
+- **Supported `COST_STORE` backends**: `sqlite` (default), `dynamodb`, `cosmosdb`, `firestore`, `valkey` / `redis`
+- **Supported `USAGE_STORE` backends**: `sqlite` (default), `dynamodb`, `cosmosdb`, `firestore`
+- **Cache Decorator (`CachedCostStore`)**: Automatically wraps non-SQLite `CostStore` backends when `CACHE_ENABLED=true` (negative cache, config cache, optional balance cache & batch flush). Automatically bypassed for SQLite.
+
+#### Amazon DynamoDB Single-Table Design
+
+- **Table Name**: `KuraUsage` (`DYNAMODB_TABLE_NAME`), Billing Mode: `PAY_PER_REQUEST`
+- **Primary Key**: `pk` (String, HASH), `sk` (String, RANGE)
+- **GSI**: `GSI_ServiceUsage` (`service_id` HASH, `month` RANGE, Projection: `ALL`) for scan-free service monthly reports
+
+| Entity | `pk` | `sk` | Key Attributes |
+| :--- | :--- | :--- | :--- |
+| **Service Config** | `SERVICE#<service_id>` | `METADATA` | `service_id`, `billing_type`, `cost_limit`, `updated_at` |
+| **Tenant Config** | `SVC#<service_id>#TENANT#<tenant_id>` | `METADATA` | `service_id`, `tenant_id`, `billing_type`, `cost_limit`, `updated_at` |
+| **Monthly Usage** | `SVC#<service_id>#TENANT#<tenant_id>` | `MONTH#<YYYY-MM>` | `service_id`, `tenant_id`, `month`, `total_tokens`, `total_cost_usd`, `models`, `updated_at`, `ttl` |
+| **Notifications** | `NOTIFICATIONS` | `NOTIFICATION#<timestamp>#<id>` | `id`, `type`, `title`, `message`, `is_alert`, `created_at` |
+
+> Includes atomic `UpdateItem` increments (`ADD total_tokens :tokens, total_cost_usd :cost`) and automatic in-memory fallback if DynamoDB is temporarily unreachable.
+
 ---
 
-## 制限事項
+## Configuration & Environment Variables
 
-- **SQLite は単一インスタンス専用である**: SQLite はファイルベースのデータベースであるため、複数コンテナからの同時書き込み・水平スケールには対応していない。マルチコンテナでスケールさせる場合は DynamoDB または Valkey + PostgreSQL / DynamoDB を使用すること。
-- **コスト上限はソフトリミット方式である**: Kura ではストリーミング応答を含め、応答完了時に実測されたトークン数からコストを加算する。そのため、上限到達間際の同時並行リクエストでは上限をわずかに超過して処理される場合がある。厳密な事前引き当て（Hard Limit）は未実装である。
-- **キャッシュ有効時の超過幅**: キャッシュ層（特に残枠キャッシュ）を有効化した場合、各コンテナがローカルキャッシュを参照するため、ソフトリミットの超過幅が「コンテナ数 × TTL × 単位時間あたりコスト」の範囲で広がる可能性がある。
-- **RPM（分間リクエスト制限）の非内包**: プロセス内メモリ依存を排除してマルチコンテナでの水平スケールを担保するため、RPM 制限は Kura から排除されている。レートリミットが必要な場合は前段の認証ゲートウェイ（Tollgate 等）で実施すること。
-- **Valkey / Redis 利用時のカウンタ消失リスク**: コスト管理ストアに Valkey / Redis を使用する場合、インスタンス障害等でメモリ上の累計値が消失するリスクがある。AOF 等の永続化設定を行うとともに、定期的な補正（Reconciliation）機能を併用すること。
-- **Amazon Bedrock の対応モデル**: Amazon Bedrock は `bedrock-mantle` の OpenAI 互換エンドポイントで中継される。Mantle で提供されていないモデル（Converse API / InvokeModel のみで提供されるモデル）は対象外となる。また Claude などのモデルも Mantle の Chat Completions 互換形式で呼び出す。
-- **エンドユーザー認証の非内包**: Kura 自身はエンドユーザーの API キー認証を行わない。ゲートウェイ共有シークレット（`X-Gateway-Secret`）によるゲートウェイ・Kura 間の信頼確認を行い、ユーザー認証は前段ゲートウェイ（Tollgate 等）の責務となる。
+### Routing Configuration (`endpoints.json`)
 
----
+Configure multi-region pools, priority failover, prefix matching, model overrides, and `env:` secret references (see [`endpoints.example.json`](endpoints.example.json)):
 
-## ロードマップ (今後の検討事項)
-
-以下の機能は現行バージョンでは未実装であり、将来的な拡張候補として検討されている。
-
-- **相互 TLS (mTLS) 認証**: ゲートウェイ・Kura 間の信頼確認を共有シークレットヘッダーだけでなく、クライアント証明書による mTLS で行う機能。
-- **クラウド・ワークロード ID 認証**: AWS IAM ロール / Azure マネージド ID / GCP サービスアカウント等のクラウドネイティブなサービス間トークン検証による認証。
-- **事前コスト予約 (Pre-allocation)**: リクエスト開始時に最大想定コストを事前予約し、完了時に確定差分を精算することで同時並行リクエストによる上限超過を抑制する機能。
-- **fail-closed モード**: リクエストごとに集計結果ストア（正のデータ）に対して残額の完全同期検証を行い、超過時の通過を完全に防ぐ高厳密性モード。
-- **Bedrock の Claude 系ネイティブ（Anthropic Messages API）対応**: Mantle の OpenAI 互換形式を介さず、Anthropic Messages API 形式への直接相互変換レイヤーの提供。
-
----
-
-## テスト実行
-
-```bash
-# 全ユニットテスト & インメモリ契約テストの実行 (キャッシュ無効・外部依存なし)
-go test -v -count=1 ./...
-
-# 契約テスト (C-5) の実行
-go test -v -run TestContract_SecurityAndMultiTenant ./tests
-
-# CGO_ENABLED=0 でのビルド検証 (静的バイナリ / distroless 対応)
-CGO_ENABLED=0 go build -o ./bin/server ./cmd/server
+```json
+{
+  "version": "1.0",
+  "default": [
+    {
+      "name": "foundry-global-primary",
+      "provider": "azure",
+      "url": "https://res1.openai.azure.com",
+      "key": "env:AZURE_OPENAI_API_KEY_1",
+      "data_residency": "global",
+      "priority": 1
+    },
+    {
+      "name": "foundry-japaneast",
+      "provider": "azure",
+      "url": "https://res-japaneast.openai.azure.com",
+      "key": "env:AZURE_OPENAI_API_KEY_JAPAN",
+      "data_residency": "japan",
+      "region": "japaneast",
+      "priority": 1
+    }
+  ],
+  "prefixes": {
+    "claude": [
+      {
+        "name": "bedrock-claude-us-east-1",
+        "provider": "bedrock",
+        "region": "us-east-1",
+        "key": "env:BEDROCK_API_KEY",
+        "priority": 1
+      }
+    ],
+    "gemini": [
+      {
+        "name": "gemini-official",
+        "provider": "gemini",
+        "key": "env:GEMINI_API_KEY",
+        "priority": 1
+      }
+    ]
+  },
+  "overrides": {
+    "gpt-4o": [
+      {
+        "name": "foundry-ptu",
+        "provider": "azure",
+        "url": "https://res-ptu.openai.azure.com",
+        "key": "env:PTU_API_KEY",
+        "priority": 1
+      }
+    ]
+  }
+}
 ```
 
+### Pricing & Virtual Aliases (`pricing.json`)
+
+Define per-1M-token USD pricing and virtual model aliases (see [`pricing.json`](pricing.json)):
+
+```json
+{
+  "version": "2026-09-24",
+  "currency": "USD",
+  "unit": "per_1m_tokens",
+  "models": {
+    "gpt-5.4-mini": {
+      "input_cost": 0.15,
+      "output_cost": 0.60,
+      "cached_input_cost": 0.075,
+      "reasoning_cost": 0.60
+    },
+    "gpt-4o": {
+      "input_cost": 2.50,
+      "output_cost": 10.00,
+      "cached_input_cost": 1.25,
+      "reasoning_cost": 10.00
+    }
+  },
+  "aliases": {
+    "fast": "gpt-5.4-mini",
+    "default": "gpt-5.4-mini",
+    "smart": "claude-3-5-sonnet",
+    "flash": "gemini-1.5-flash"
+  }
+}
+```
+
+### Environment Variables Reference
+
+All variables are loaded by [`internal/infrastructure/config/config.go`](internal/infrastructure/config/config.go):
+
+| Variable | Default | Required | Description |
+| :--- | :--- | :---: | :--- |
+| **Server & Auth** | | | |
+| `PORT` | `8080` | No | HTTP listen port |
+| `GATEWAY_SHARED_SECRET` | *(empty)* | **Yes**\* | Shared secret for `X-Gateway-Secret` (min 32 chars). Startup fails if unset unless `INSECURE_NO_GATEWAY_AUTH=true` |
+| `GATEWAY_SHARED_SECRET_PREVIOUS` | *(empty)* | No | Previous shared secret accepted during zero-downtime secret rotation (min 32 chars if set) |
+| `GATEWAY_SECRET_HEADER` | `X-Gateway-Secret` | No | Header name carrying the gateway shared secret |
+| `INSECURE_NO_GATEWAY_AUTH` | `false` | No | Bypass gateway shared secret check (local development only) |
+| `ENFORCE_TOLLGATE_AUTH` | `false` | No | Require `X-Key-ID` header on proxied requests (rejects non-proxied calls with `401`) |
+| `ADMIN_API_KEY` | *(empty)* | Recommended | Bearer token protecting `/v1/admin/*` endpoints |
+| `DOCS_PATH` | `/docs` | No | Scalar UI path (set to `""`, `none`, `off`, or `false` to disable) |
+| `OPENAPI_PATH` | `/openapi` | No | OpenAPI 3.1 JSON path (set to `""`, `none`, `off`, or `false` to disable) |
+| **Storage & Cache** | | | |
+| `COST_STORE` | `sqlite` | No | Hot-path cost store: `sqlite`, `dynamodb`, `cosmosdb`, `firestore`, `valkey`, `redis` |
+| `USAGE_STORE` | `sqlite` | No | Persistent usage store: `sqlite`, `dynamodb`, `cosmosdb`, `firestore` |
+| `SQLITE_PATH` | `./data/kura.db` | No | SQLite file path (when using `sqlite`) |
+| `AWS_REGION` | `ap-northeast-1` | No | AWS region for DynamoDB (and fallback for Bedrock) |
+| `DYNAMODB_TABLE_NAME` | `KuraUsage` | No | DynamoDB table name |
+| `DYNAMODB_ENDPOINT` | *(AWS default)* | No | Custom DynamoDB endpoint URL (e.g. DynamoDB Local) |
+| `COSMOSDB_ENDPOINT` | *(empty)* | No | Azure Cosmos DB endpoint URL |
+| `COSMOSDB_KEY` | *(empty)* | No | Azure Cosmos DB key |
+| `COSMOSDB_CONNECTION_STRING` | *(empty)* | No | Azure Cosmos DB connection string |
+| `COSMOSDB_DATABASE` | `kura` | No | Azure Cosmos DB database name |
+| `COSMOSDB_CONTAINER` | `usage` | No | Azure Cosmos DB container name |
+| `FIRESTORE_PROJECT_ID` | *(empty)* | No | Google Cloud project ID for Firestore |
+| `FIRESTORE_DATABASE` | `(default)` | No | Firestore database ID |
+| `VALKEY_URL` | *(falls back to `REDIS_URL`)* | No | Valkey/Redis connection URL (e.g. `redis://localhost:6379/0`) |
+| `REDIS_URL` | *(empty)* | No | Redis connection URL fallback |
+| `CACHE_ENABLED` | `true` | No | Enable in-memory `CachedCostStore` decorator (auto-bypassed for SQLite) |
+| `CACHE_NEGATIVE_TTL_SECONDS` | `300` | No | TTL (seconds) for negative-caching quota-exceeded tenants |
+| `CACHE_CONFIG_TTL_SECONDS` | `60` | No | TTL (seconds) for caching service/tenant limit configs |
+| `CACHE_BALANCE_TTL_SECONDS` | `0` | No | TTL (seconds) for caching cost balances (`0` = disabled) |
+| `CACHE_BATCH_FLUSH_INTERVAL_SECONDS` | `0` | No | Interval (seconds) for batched cost increments in cache (`0` = disabled) |
+| **Pricing, Quota & Batch** | | | |
+| `PRICING_FILE` | `pricing.json` | No | Path to JSON pricing table & alias file |
+| `ENDPOINTS_FILE` | `endpoints.json` | No | Path to JSON multi-endpoint routing & failover file |
+| `UNKNOWN_MODEL_POLICY` | `warn` | No | Handling of models absent from `pricing.json`: `warn` (fallback pricing) or `reject` (`400`) |
+| `DEFAULT_TOKEN_QUOTA` | `1000000` | No | Default monthly token quota for DynamoDB fallback initialization |
+| `DEFAULT_BILLING_TYPE` | `payg` | No | Default billing plan (`payg` or `capped`) |
+| `ENABLE_INTERNAL_CRON` | `true` | No | Enable built-in cron scheduler (monthly settlement, quota alerts, reconciliation) |
+| `RECONCILE_INTERVAL_SECONDS` | `0` | No | Periodic reconciliation interval in seconds (`0` = default scheduler behavior) |
+| `LOG_CHANNEL_BUFFER_SIZE` | `10000` | No | Async structured usage log channel buffer size |
+| **LLM Providers** | | | |
+| `MICROSOFT_FOUNDRY_ENDPOINT` | *(empty)* | No | Microsoft Foundry / Azure OpenAI global endpoint (aliases: `FOUNDRY_ENDPOINT`, `AZURE_OPENAI_ENDPOINT`) |
+| `MICROSOFT_FOUNDRY_ENDPOINT_JAPAN` | *(empty)* | No | Japan-only endpoint used when `X-Data-Residency: japan` (aliases: `FOUNDRY_ENDPOINT_JAPAN`, `AZURE_OPENAI_ENDPOINT_JAPAN`) |
+| `MICROSOFT_FOUNDRY_API_KEY` | *(empty)* | No | Microsoft Foundry / Azure OpenAI API key (aliases: `FOUNDRY_API_KEY`, `AZURE_OPENAI_API_KEY`) |
+| `MICROSOFT_FOUNDRY_API_VERSION` | `2024-02-15-preview` | No | Azure API version (aliases: `FOUNDRY_API_VERSION`, `AZURE_OPENAI_API_VERSION`) |
+| `MICROSOFT_FOUNDRY_DEFAULT_DEPLOYMENT` | *(empty)* | No | Default deployment name when omitted (aliases: `FOUNDRY_DEFAULT_DEPLOYMENT`, `AZURE_OPENAI_DEFAULT_DEPLOYMENT`) |
+| `BEDROCK_API_KEY` | *(empty)* | No | Amazon Bedrock (`bedrock-mantle`) API key |
+| `BEDROCK_REGION` | `AWS_REGION` (`ap-northeast-1`) | No | Amazon Bedrock region |
+| `BEDROCK_ENDPOINT` | *(empty)* | No | Custom Bedrock Mantle endpoint URL |
+| `GEMINI_API_KEY` | *(empty)* | No | Google Gemini (AI Studio) API key |
+| `GEMINI_BASE_URL` | `https://generativelanguage.googleapis.com` | No | Google Gemini API base URL |
+
 ---
 
-## 詳細仕様書 & ガイド
+## Testing & Benchmarking
 
-詳細なアーキテクチャ設計、仕様書、運用ガイドは `docs/` 配下の各ドキュメントを参照のこと。
+```bash
+# Run all unit tests and in-memory contract tests
+go test -v -count=1 ./...
 
-- [システムアーキテクチャ詳細](docs/architecture.md) — 全体構造、データフロー、コンポーネント設計
-- [API リファレンス](docs/api-reference.md) — 全エンドポイントの詳細仕様とスキーマ
-- [バージョン固定と互換性規約 (C-7)](docs/versioning_and_compatibility.md)（[日本語版](docs/ja/versioning_and_compatibility.md)） — SemVer 2.0.0、互換性保証、タグピン留め
-- [契約テスト & CI 自動化ガイド (C-5)](docs/contract_testing_and_ci.md)（[日本語版](docs/ja/contract_testing_and_ci.md)） — 2層契約テスト構造、CI ワークフロー
-- [認証 & テナント解決仕様](docs/auth-and-virtual-keys.md) — ヘッダー解決、管理者認証、透過タグ
-- [課金プラン & クォータ制御仕様](docs/billing-and-quota.md) — トークンメータリング、コスト算出、上限遮断ルール
-- [DynamoDB スキーマ設計](docs/dynamodb-schema.md) — Single Table Design、PK/SK 構造、GSI 設計
-- [スケジューラー & オブザーバビリティ](docs/scheduler-and-observability.md) — Cron 定期バッチ、Prometheus メトリクス、構造化ログ
-- [基本要件定義書](docs/SPECIFICATION.md) — プロジェクト要件および機能一覧
-- [コントリビューションガイド](CONTRIBUTING.md) — 開発フロー、コーディング規約、CI/CD 構成
-- [変更履歴](CHANGELOG.md) — バージョン別変更履歴
-- [セキュリティポリシー](SECURITY.md) — 脆弱性報告手順およびセキュリティ設計原則
+# Run with race detector
+go test -race ./...
+
+# Run security & multi-tenant contract tests
+go test -v -run TestContract_SecurityAndMultiTenant ./tests
+
+# Static binary build check (CGO-free)
+CGO_ENABLED=0 go build -o ./bin/server ./cmd/server
+
+# High-load in-process benchmark (1,000,000 non-streaming requests)
+go run ./cmd/bench -n 1000000 -c 200
+
+# High-load SSE streaming benchmark
+go run ./cmd/bench -n 100000 -c 200 -stream
+
+# Benchmark a live Kura instance
+go run ./cmd/bench -url http://localhost:8080/v1/chat/completions -secret <GATEWAY_SHARED_SECRET> -n 100000 -c 100
+
+# Run Go microbenchmarks
+go test -bench=. -benchmem -run=^$ ./internal/domain/entity ./internal/usecase ./internal/infrastructure/adapter ./internal/infrastructure/metrics ./internal/infrastructure/proxy
+```
+
+### Go Microbenchmarks (`-bench=. -benchmem`)
+
+| Benchmark | Iterations | Time/op | Memory/op | Allocs/op |
+| :--- | :---: | :---: | :---: | :---: |
+| `BenchmarkCalculateCost-32` | `36,915,920` | `32.45 ns/op` | `0 B/op` | `0 allocs/op` |
+| `BenchmarkResolveModelAlias-32` | `45,709,234` | `22.10 ns/op` | `0 B/op` | `0 allocs/op` |
+| `BenchmarkValidateModelAccess-32` | `6,555,448` | `168.4 ns/op` | `0 B/op` | `0 allocs/op` |
+| `BenchmarkParseTagsHeader-32` | `6,402,765` | `202.0 ns/op` | `336 B/op` | `2 allocs/op` |
+| `BenchmarkParseTagsHeader_Empty-32` | `418,345,568` | `2.774 ns/op` | `0 B/op` | `0 allocs/op` |
+| `BenchmarkAuthenticateRequest-32` | `2,100,532` | `594.7 ns/op` | `896 B/op` | `9 allocs/op` |
+| `BenchmarkExtractUsageFromChunk_WithoutUsage-32` | `20,172,745` | `59.39 ns/op` | `0 B/op` | `0 allocs/op` |
+| `BenchmarkExtractUsageFromChunk_WithUsage-32` | `1,245,765` | `910.0 ns/op` | `32 B/op` | `2 allocs/op` |
+| `BenchmarkExtractUsageFromChunk_Done-32` | `183,996,618` | `6.735 ns/op` | `0 B/op` | `0 allocs/op` |
+| `BenchmarkMetrics_RecordRequest-32` | `7,395,163` | `197.7 ns/op` | `3 B/op` | `1 allocs/op` |
+| `BenchmarkMetrics_RecordTokens-32` | `4,243,158` | `298.2 ns/op` | `0 B/op` | `0 allocs/op` |
+| `BenchmarkMetrics_RecordTTFT-32` | `28,391,547` | `42.99 ns/op` | `0 B/op` | `0 allocs/op` |
+| `BenchmarkStreamingProxy_ServeForward-32` | `8,097` | `199,358 ns/op` | `28,483 B/op` | `225 allocs/op` |
 
 ---
 
-## 関連プロジェクト
+## Documentation & Related Projects
 
-- [**Tollgate**](https://github.com/kanmon-hq/tollgate) — マルチテナント向け高パフォーマンス API キー管理・レート制限プロキシゲートウェイ（Kura の前段に配置して併用可能。併用は任意）。
-- [**Portico**](https://github.com/kanmon-hq/portico) — エンタープライズ向け MCP (Model Context Protocol) ゲートウェイ・オーケストレーター（併用は任意）。
+- [`AGENTS.md`](AGENTS.md) — Compact technical reference for AI coding agents
+- [`llms.txt`](llms.txt) — `llmstxt.org`-compliant project index and SDK snippets
+- [Architecture](docs/architecture.md) | [API Reference](docs/api-reference.md) | [DynamoDB Schema](docs/dynamodb-schema.md)
+- [Auth & Virtual Keys](docs/auth-and-virtual-keys.md) | [Billing & Quota](docs/billing-and-quota.md) | [Scheduler & Observability](docs/scheduler-and-observability.md)
+- [Contract Testing & CI](docs/contract_testing_and_ci.md) | [Versioning & Compatibility](docs/versioning_and_compatibility.md) | [Security Policy](SECURITY.md)
+- **Related Projects**:
+  - [**Tollgate**](https://github.com/kanmon-hq/tollgate) — High-performance API key management & RPM rate-limiting gateway (optional front-end gateway for Kura).
+  - [**Portico**](https://github.com/kanmon-hq/portico) — Enterprise MCP (Model Context Protocol) gateway & orchestrator.
 
 ---
 
-## ライセンス
+## License
 
-本プロジェクトは [Mozilla Public License 2.0 (MPL-2.0)](LICENSE) のもとで公開されている。
+This project is licensed under the [Mozilla Public License 2.0 (MPL-2.0)](LICENSE).

@@ -1,53 +1,57 @@
-# API リファレンス & ドキュメント仕様
+# API Reference & Documentation Specification
 
-## 1. 概要 & 対話型ドキュメント
+**English** | [日本語](ja/api-reference.md)
 
-Kura では、API 定義の二重管理・ドキュメントの陳腐化を防ぐため、Go の構造体定義から **Huma v2** が OpenAPI 3.1 仕様書および Scalar ドキュメント UI をランタイム自動生成する方式を採用している。
+## 1. Interactive Documentation
 
-詳細なリクエスト/レスポンススキーマ、ステータスコード、および各言語のコードサンプルは、以下の対話型 UI で確認可能。
+To avoid schema drift, Kura uses **Huma v2** to auto-generate its OpenAPI 3.1 specification and interactive Scalar API documentation directly from Go structs at runtime.
 
-| ドキュメント | アクセス先 URL (既定) | 説明 |
-|---|---|---|
-| **Scalar API ドキュメント** | `http://localhost:8080/docs` | ブラウザから直接 API テストが可能なモダン ドキュメント UI |
-| **OpenAPI 3.1 仕様書 (JSON)** | `http://localhost:8080/openapi` | クライアント SDK 自動生成やスキーマ検証用 JSON |
+| Document | Default URL | Description |
+| :--- | :--- | :--- |
+| **Scalar API Docs UI** | `http://localhost:8080/docs` | Interactive browser-based API reference and tester |
+| **OpenAPI 3.1 Spec (JSON)** | `http://localhost:8080/openapi` | Machine-readable schema for SDK generation and validation |
 
-> **Note**: 
-> - **Scalar ドキュメント UI**: 環境変数 `DOCS_PATH`（デフォルト: `/docs`）で配信パスの変更や無効化が可能。`DOCS_PATH=""`（空文字）または `off` / `none` に設定すると無効化される。
-> - **OpenAPI 3.1 仕様書**: 環境変数 `OPENAPI_PATH`（デフォルト: `/openapi`）でスキーマエンドポイントのパス変更や無効化が可能。
+> **Note**:
+> - **Scalar Docs UI**: Customize or disable via `DOCS_PATH` (default: `/docs`). Setting `DOCS_PATH=""`, `off`, `none`, or `false` disables it.
+> - **OpenAPI 3.1 Spec**: Customize or disable via `OPENAPI_PATH` (default: `/openapi`).
 
 ---
 
-## 2. エンドポイント一覧 (サマリ)
+## 2. Endpoints Summary
 
-### 2.1 システム & ヘルスチェック
-| パス | メソッド | 認証 | 概要 |
-|---|:---:|:---:|---|
-| `/healthz` | `GET` | 不要 | **総合ヘルスチェック**: ゲートウェイの稼働状態確認 |
-| `/livez` | `GET` | 不要 | **Liveness プローブ**: プロセス死活監視 (外部依存なし、高速 200 返却) |
-| `/readyz` | `GET` | 不要 | **Readiness プローブ**: トラフィック受入監視 (ストレージ疎通・Graceful Shutdown 検知) |
-| `/metrics` | `GET` | 不要 | **Prometheus メトリクス**: リクエスト数、レイテンシー、TTFT、トークン消費量、推定コスト、キャッシュ統計、認証失敗数 |
+### 2.1 System & Health Probes
 
-### 2.2 推論・中継 API (OpenAI / Anthropic 互換)
-ゲートウェイ共有シークレット（`X-Gateway-Secret`）による信頼確認と、テナント識別ヘッダー（`X-Service-ID`, `X-Tenant-ID`）が必要。
+| Path | Method | Auth | Description |
+| :--- | :---: | :---: | :--- |
+| `/healthz` | `GET` | None | Combined health check |
+| `/livez` | `GET` | None | **Liveness probe**: Fast `200 OK` process check with zero external dependencies |
+| `/readyz` | `GET` | None | **Readiness probe**: Checks store connectivity and returns `503` during graceful shutdown |
+| `/metrics` | `GET` | None | **Prometheus metrics**: Requests, latency, TTFT, tokens, estimated USD cost, cache stats, auth failures |
 
-| パス | メソッド | 認証 | 概要 |
-|---|:---:|:---:|---|
-| `/v1/chat/completions` | `POST` | 共有シークレット + ヘッダー信頼 | OpenAI 互換チャット補完 (非ストリーミング & SSE ストリーミング) |
-| `/v1/messages` | `POST` | 共有シークレット + ヘッダー信頼 | Anthropic Messages API 互換チャット補完 (非ストリーミング & SSE ストリーミング) |
-| `/v1/embeddings` | `POST` | 共有シークレット + ヘッダー信頼 | OpenAI 互換テキスト埋め込みベクトル生成 |
-| `/v1/realtime` | `GET` | 共有シークレット + ヘッダー信頼 | OpenAI Realtime API (WebSocket) パススルー |
+### 2.2 Inference & Proxy APIs (OpenAI / Anthropic Compatible)
 
-### 2.3 サービス・テナント向け自己照会・管理 API
-サービス（クライアント）が `X-Service-ID` / `X-Tenant-ID` を用いて、自サービス・自テナントの消費量照会、配下テナント一覧取得、テナント解約時の物理削除を行うエンドポイント。ヘッダーと対象リソースの不一致や権限外スコープは **403 Forbidden** で即座に拒絶される。
+Requires gateway trust (`X-Gateway-Secret`, unless `INSECURE_NO_GATEWAY_AUTH=true`) and tenant identification headers (`X-Service-ID`, `X-Tenant-ID`).
 
-| パス | メソッド | 認証 | 概要 |
-|---|:---:|:---:|---|
-| `/v1/usage` | `GET` | 共有シークレット + ヘッダー信頼 | サービス・テナント別の当月使用量・リアルタイム残枠・モデル別内訳確認 |
-| `/v1/service/usage` | `GET` | 共有シークレット + `X-Service-ID` | 自サービスの月次利用実績レポート取得（`?month=YYYY-MM`、`X-Tenant-ID` 指定時は 403） |
-| `/v1/service/tenants` | `GET` | 共有シークレット + `X-Service-ID` | 自サービス配下の登録テナント一覧取得（`X-Tenant-ID` 指定時は 403） |
-| `/v1/service/tenants/{tenant_id}` | `DELETE` | 共有シークレット + `X-Service-ID` | 自サービス配下テナントの全データ物理削除（`X-Tenant-ID` 指定時は `{tenant_id}` と一致必須、不一致は 403） |
+| Path | Method | Auth | Description |
+| :--- | :---: | :---: | :--- |
+| `/v1/chat/completions` | `POST` | Gateway Secret + Tenant Headers | OpenAI-compatible chat completions (non-streaming & SSE streaming) |
+| `/v1/messages` | `POST` | Gateway Secret + Tenant Headers | Anthropic Messages API passthrough to Amazon Bedrock (non-streaming & SSE streaming) |
+| `/v1/embeddings` | `POST` | Gateway Secret + Tenant Headers | OpenAI-compatible text embeddings |
+| `/v1/realtime` | `GET` | Gateway Secret + Tenant Headers | Azure OpenAI Realtime API WebSocket passthrough |
 
-**`/v1/usage` レスポンス例 (`200 OK`)**:
+### 2.3 Service & Tenant Self-Service APIs
+
+Allows calling services to query usage, list tenants, and delete tenant data scoped strictly to `X-Service-ID`. Scope violations or header/path mismatches are rejected immediately with **`403 Forbidden`**.
+
+| Path | Method | Auth | Description |
+| :--- | :---: | :---: | :--- |
+| `/v1/usage` | `GET` | Gateway Secret + Service & Tenant Headers | Real-time monthly usage, remaining budget, and per-model breakdown |
+| `/v1/service/usage` | `GET` | Gateway Secret + `X-Service-ID` | Monthly usage report for caller's service (`?month=YYYY-MM`; rejects `X-Tenant-ID` with `403`) |
+| `/v1/service/tenants` | `GET` | Gateway Secret + `X-Service-ID` | List tenants registered under caller's service (rejects `X-Tenant-ID` with `403`) |
+| `/v1/service/tenants/{tenant_id}` | `DELETE` | Gateway Secret + `X-Service-ID` | Idempotent physical deletion of tenant data (if `X-Tenant-ID` is set, must match `{tenant_id}` or `403`) |
+
+**Example `/v1/usage` Response (`200 OK`):**
+
 ```json
 {
   "service_id": "payment-service",
@@ -77,22 +81,24 @@ Kura では、API 定義の二重管理・ドキュメントの陳腐化を防�
 }
 ```
 
-### 2.4 管理用 API (Admin)
-マスター API キー（`Authorization: Bearer <ADMIN_API_KEY>`）による定数時間認証が必須（全サービス横断の管理操作専用）。
+### 2.4 Admin APIs
 
-| パス | メソッド | 概要 |
-|---|:---:|:---|
-| `/v1/admin/services` | `GET` | 登録済み全サービス一覧・親枠設定サマリ取得 |
-| `/v1/admin/services/{service_id}/tenants` | `GET` | 指定サービス配下の登録済みテナント一覧・個別枠設定サマリ取得 |
-| `/v1/admin/limits` | `POST` | サービス全体またはテナント個別の月次コスト上限 (`cost_limit`) & プラン設定 |
-| `/v1/admin/usage` | `GET` | サービス別月次トークン消費量・概算コスト・モデル別内訳レポート取得 |
-| `/v1/admin/services/{service_id}/tenants/{tenant_id}` | `DELETE` | 指定テナントの全データ物理削除（管理者専用） |
-| `/v1/admin/services/{service_id}` | `DELETE` | 指定サービスおよび配下全テナントの全データ物理削除（管理者専用） |
-| `/v1/admin/jobs/run` | `POST` | 定期バッチジョブ (`monthly_report`, `quota_alerts`, `reconcile`) の手動即時実行 |
-| `/v1/admin/jobs/reconcile` | `POST` | Valkey/Redis コストストア残高の集計結果ストアからの手動補正実行 |
-| `/v1/admin/notifications` | `GET` | Gateway 内部に蓄積された通知・アラート一覧取得 |
+Requires constant-time authentication with `Authorization: Bearer <ADMIN_API_KEY>`.
 
-#### `/v1/admin/limits` リクエスト例:
+| Path | Method | Description |
+| :--- | :---: | :--- |
+| `/v1/admin/services` | `GET` | List all registered services and parent limit summaries |
+| `/v1/admin/services/{service_id}/tenants` | `GET` | List all tenants under a service and their individual limit summaries |
+| `/v1/admin/limits` | `POST` | Upsert service-wide or tenant-specific monthly USD `cost_limit` and `billing_type` |
+| `/v1/admin/usage` | `GET` | Monthly service usage report with model & tenant breakdowns (`?service_id=...&month=YYYY-MM`) |
+| `/v1/admin/services/{service_id}/tenants/{tenant_id}` | `DELETE` | Idempotent physical deletion of all tenant data |
+| `/v1/admin/services/{service_id}` | `DELETE` | Idempotent physical deletion of a service and all child tenant data |
+| `/v1/admin/jobs/run` | `POST` | Manually trigger a batch job (`monthly_report`, `quota_alerts`, or `reconcile`) |
+| `/v1/admin/jobs/reconcile` | `POST` | Immediately rebuild `CostStore` counters from `UsageStore` |
+| `/v1/admin/notifications` | `GET` | List in-app notifications and budget alerts (`?limit=20`) |
+
+**Example `/v1/admin/limits` Request:**
+
 ```json
 {
   "service_id": "payment-service",
@@ -101,4 +107,5 @@ Kura では、API 定義の二重管理・ドキュメントの陳腐化を防�
   "billing_type": "capped"
 }
 ```
-※ `tenant_id` を省略した場合はサービス全体の上限が設定され、指定した場合は該当テナント個別の上限が設定される。
+
+> Omit `tenant_id` to configure the service-wide parent limit; include `tenant_id` to configure an individual tenant limit.

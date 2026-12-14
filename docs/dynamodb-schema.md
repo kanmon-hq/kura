@@ -1,62 +1,58 @@
-# DynamoDB スキーマ & 永続化仕様書
+# DynamoDB Schema & Persistence Specification
 
-## 1. 概要
-Kura は、超高並行なリクエスト環境下でもボトルネックを作らず、低レイテンシー・高スループットを維持するため、Amazon DynamoDB の **Single Table Design** を採用している。
-複数テーブルの JOIN や高負荷なテーブル全件スキャン (`Scan`) を完全に排除し、すべての認証・クォータ判定・集計クエリを O(1) または効率的な `Query` で完結させる。
+**English** | [日本語](ja/dynamodb-schema.md)
+
+## 1. Overview
+
+Kura uses Amazon DynamoDB **Single-Table Design** to maintain low latency and high throughput under high concurrency without table joins or full-table `Scan` operations. Quota checks and usage aggregations execute as O(1) `GetItem` / `UpdateItem` operations or targeted `Query` calls.
 
 ---
 
-## 2. テーブル & インデックス定義
+## 2. Table & Index Definition
 
-- **テーブル名**: `KuraUsage`（環境変数 `DYNAMODB_TABLE_NAME`）
-- **パーティションキー (PK)**: `pk` (String)
-- **ソートキー (SK)**: `sk` (String)
-- **課金モード**: オンデマンド (`PAY_PER_REQUEST`)
-- **グローバルセカンダリインデックス (GSI)**:
-  - **インデックス名**: `GSI_ServiceUsage`
-  - **GSI PK**: `service_id` (String)
-  - **GSI SK**: `month` (String, フォーマット: `YYYY-MM`)
+- **Table Name**: `KuraUsage` (configurable via `DYNAMODB_TABLE_NAME`)
+- **Partition Key (PK)**: `pk` (`String`, HASH)
+- **Sort Key (SK)**: `sk` (`String`, RANGE)
+- **Billing Mode**: On-Demand (`PAY_PER_REQUEST`)
+- **Global Secondary Index (GSI)**:
+  - **Index Name**: `GSI_ServiceUsage`
+  - **GSI PK**: `service_id` (`String`, HASH)
+  - **GSI SK**: `month` (`String`, RANGE, format `YYYY-MM`)
   - **Projection**: `ALL`
-  - **用途**: サービス別月次利用実績レポート取得時、全件スキャンを行わずに対象サービス・対象月の全レコードを高速ピンポイント抽出する。
+  - **Purpose**: Fetches all tenant usage records for a given service and month without full-table scans.
 
 ---
 
-## 3. エンティティ設計 & レコードパターン
+## 3. Entity Design & Key Patterns
 
-単一テーブル内で以下の用途のレコードを共存管理する。
-
-| 用途 | PK | SK | 主な属性 | 説明 |
-|---|---|---|---|---|
-| **サービス設定 (Master)** | `SERVICE#<service_id>` | `METADATA` | `service_id`, `billing_type`, `cost_limit`, `updated_at` | サービス全体の上限・課金プラン設定（Single Source of Truth）。 |
-| **テナント個別設定 (Master)** | `SVC#<service_id>#TENANT#<tenant_id>` | `METADATA` | `service_id`, `tenant_id`, `billing_type`, `cost_limit`, `updated_at` | テナント個別の上限・課金プラン設定（未設定時はサービス設定に従う）。 |
-| **テナント月次利用実績** | `SVC#<service_id>#TENANT#<tenant_id>` | `MONTH#<YYYY-MM>` | `total_tokens`, `total_cost_usd`, `models`, `updated_at`, `ttl` | その月のトークン消費量と概算コスト（モデル別内訳含む）。 |
-| **アプリ内通知** | `NOTIFICATIONS` | `NOTIFICATION#<timestamp>#<id>` | `id`, `type`, `title`, `message`, `is_alert`, `created_at` | 月次レポートや予算アラートなどの通知ログ。 |
-
-> [!NOTE]
-> クライアント認証および API キー管理は前段の tollgate（API ゲートウェイ）に委譲されたため、Kura 単独での `KEY#<api_key>` レコードの発行・読み書きは廃止（DynamoDB 側の物理スキーマ変更は不要）。
+| Entity | `pk` | `sk` | Key Attributes | Description |
+| :--- | :--- | :--- | :--- | :--- |
+| **Service Config** | `SERVICE#<service_id>` | `METADATA` | `service_id`, `billing_type`, `cost_limit`, `updated_at` | Service-wide budget cap & billing plan (Single Source of Truth) |
+| **Tenant Config** | `SVC#<service_id>#TENANT#<tenant_id>` | `METADATA` | `service_id`, `tenant_id`, `billing_type`, `cost_limit`, `updated_at` | Tenant-specific budget cap & billing plan (inherits service config if unset) |
+| **Monthly Usage** | `SVC#<service_id>#TENANT#<tenant_id>` | `MONTH#<YYYY-MM>` | `service_id`, `tenant_id`, `month`, `total_tokens`, `total_cost_usd`, `models`, `updated_at`, `ttl` | Monthly cumulative tokens, USD cost, and per-model breakdown |
+| **Notifications** | `NOTIFICATIONS` | `NOTIFICATION#<timestamp>#<id>` | `id`, `type`, `title`, `message`, `is_alert`, `created_at` | Monthly settlement reports and budget alert history |
 
 ---
 
-## 4. アトミック集計加算 (Atomic Counter)
+## 4. Atomic Counter Increments
 
-リクエスト完了時（ストリーミング時は全チャンク送信完了時）、リバースプロキシ層から DynamoDB の `UpdateItem` を使用してアトミックに数値を加算する。これにより、複数インスタンス（ECS タスク）からの並行アクセスでもレースコンディションを起こさず、正確な合算値が維持される。
+Upon request completion (or final SSE chunk), Kura updates DynamoDB atomically using `UpdateItem`, preventing race conditions across horizontally scaled ECS/Kubernetes tasks:
 
-```
+```text
 SET updated_at = :now,
     billing_type = if_not_exists(billing_type, :default_billing)
 ADD total_tokens :tokens,
     total_cost_usd :cost
 ```
 
-### インメモリフォールバック
-万が一 DynamoDB のネットワーク障害やスロットリングが発生した場合でも、Gateway はダウンせず、自動的に**インメモリフォールバックストア**へ切り替えて集計を継続し、可用性（Availability）を最優先する。
+### Automatic In-Memory Fallback
+
+If DynamoDB experiences network errors or throttling, Kura automatically falls back to its internal in-memory store to keep proxying traffic without downtime.
 
 ---
 
-## 5. 月次締め切り仕様 (日本標準時 JST 基準)
+## 5. Monthly Cutoff Boundary (JST / UTC+9)
 
-- **締め切り境界**: **毎月末日 23:59:59.999999999 (JST: UTC+9)**
-- **月キー (`YYYY-MM`) の自動算出**:
-  - サーバー OS やコンテナのタイムゾーン（UTC 等）に依存せず、内部ロジックにおいて常に JST 基準で月文字列を決定。
-  - 月末 23:59:59 までは当月レコード（例: `MONTH#2026-09`）に加算。
-  - 翌月1日 00:00:00 に達した最初のリクエストから自動的に翌月レコード（例: `MONTH#2026-10`）が生成され、クォータ判定も新月枠としてリセットされる。
+- **Cutoff**: End of each calendar month at `23:59:59.999999999 JST (UTC+9)`.
+- **Timezone Independence**: Kura always computes `YYYY-MM` in JST regardless of host OS or container timezone (e.g., UTC).
+- At `00:00:00 JST` on the 1st of the next month, requests automatically write to the new `MONTH#<YYYY-MM>` item and reset monthly budget counters.

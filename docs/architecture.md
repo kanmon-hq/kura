@@ -1,13 +1,15 @@
-# アーキテクチャ & システム設計仕様書
+# Architecture & System Design Specification
 
-## 1. システム概要 & アーキテクチャ構成
+**English** | [日本語](ja/architecture.md)
 
-本システム（**Kura**）は、マルチテナント環境における大規模言語モデル（LLM）へのアクセスを一元管理・中継する超軽量・高パフォーマンスな LLM API ゲートウェイである。
-OpenAI 互換のインターフェースを提供し、Microsoft Foundry (旧 Azure AI Foundry / OpenAI)、Google Gemini、Amazon Bedrock 等のマルチプロバイダーへ極低遅延でルーティングする。
+## 1. System Overview & Architecture
 
-Kura は独立した LLM ゲートウェイとして単体で運用できるほか、前段に認証プロキシや API ゲートウェイ（Tollgate, Kong, Envoy, AWS API Gateway 等）を配置して多層防御構成をとることが可能である。
+**Kura** is an ultra-lightweight, high-performance multi-tenant LLM API gateway that centralizes and proxies access to Large Language Models (LLMs).  
+It exposes OpenAI-compatible interfaces and routes traffic with minimal latency across Microsoft Foundry (formerly Azure AI Foundry / Azure OpenAI), Google Gemini, and Amazon Bedrock.
 
-```
+Kura can run standalone or sit behind an upstream authentication proxy or API gateway (such as Tollgate, Kong, Envoy, or AWS API Gateway) as part of a defense-in-depth architecture.
+
+```text
                        +-----------------------------+
                        |      Client Application     |
                        +-----------------------------+
@@ -15,23 +17,23 @@ Kura は独立した LLM ゲートウェイとして単体で運用できるほ�
                                       | HTTP / WebSocket
                                       v
                        +-----------------------------+
-                       |   前段認証ゲートウェイ (任意)  |
-                       |  (Tollgate / Kong / ALB 等) |
-                       |  - エンドユーザー認証 / RPM  |
-                       |  - X-Gateway-Secret 付与     |
+                       |  Upstream Auth Gateway (Opt)|
+                       |  (Tollgate / Kong / ALB)    |
+                       |  - End-user Auth / RPM      |
+                       |  - Injects X-Gateway-Secret |
                        +-----------------------------+
                                       |
                                       v
        +-------------------------------------------------------------+
        |                         Kura                                |
-       |  - ゲートウェイ信頼確認 (X-Gateway-Secret 定数時間比較)      |
-       |  - テナント解決 (X-Tenant-ID, X-Service-ID) & 認可          |
-       |  - 仮想モデルエイリアス解決 (fast, smart, flash 等)         |
-       |  - リアルタイム月次予算ガード (ソフトリミット 429 遮断)     |
-       |  - 日本データレジデンシールーター (X-Data-Residency: japan) |
-       |  - 未知パラメータ透過パススルー (thinking 等)              |
-       |  - SSE ストリーミング制御 (X-Accel-Buffering: no)           |
-       |  - 非同期構造化ログ (UsageLogEvent) & 分散トレース伝播      |
+       |  - Gateway trust check (constant-time X-Gateway-Secret)     |
+       |  - Tenant resolution (X-Tenant-ID, X-Service-ID) & authz    |
+       |  - Virtual model alias resolution (fast, smart, flash)      |
+       |  - Real-time monthly USD budget guard (soft-limit 429)      |
+       |  - Japan data residency routing (X-Data-Residency: japan)   |
+       |  - Unknown parameter passthrough (thinking, etc.)           |
+       |  - Unbuffered SSE streaming (X-Accel-Buffering: no)         |
+       |  - Async structured logging (UsageLogEvent) & tracing       |
        +-------------------------------------------------------------+
               |                      |                      |
               v                      v                      v
@@ -44,147 +46,156 @@ Kura は独立した LLM ゲートウェイとして単体で運用できるほ�
               +----------------------+----------------------+
                                      |
                ┌─────────────────────┴─────────────────────┐
-               ▼ (残枠確認・アトミック加算)                  ▼ (利用実績・月次集計・ロック)
-     +---------------------------+             +---------------------------+
-     |   コスト管理ストア (Hot)   |             |   集計結果ストア (Cold)   |
-     | SQLite / DynamoDB / Valkey|             | SQLite / DynamoDB / Postgre|
-     +---------------------------+             +---------------------------+
-               │                                             │
-               └───────────────── 補正 (Reconcile) ──────────┘
+               ▼ (Quota check / Atomic increment)          ▼ (Usage records / Reports / Locks)
+     +---------------------------+             +-------------------------------+
+     |    CostStore (Hot Path)   |             |     UsageStore (Cold Path)    |
+     | SQLite / DynamoDB / Valkey|             | SQLite / DynamoDB / Cosmos DB |
+     | Cosmos DB / Firestore     |             | Firestore                     |
+     +---------------------------+             +-------------------------------+
+               │                                               │
+               └────────────────── Reconcile ──────────────────┘
 ```
 
 ---
 
-## 2. レイヤー設計 (Standard Go Project Layout)
+## 2. Layered Design (Standard Go Project Layout)
 
-クリーンアーキテクチャの原則に準拠し、依存関係が内側（ドメイン層）に向かうレイヤード構造を採用している。
+Kura follows Clean Architecture principles where all dependencies point inward toward the domain layer.
 
-```
+```text
 kura/
 ├── cmd/
-│   ├── server/                     # Gateway 本体エントリーポイント (main.go)
-│   └── mock_server/                # ローカル検証用モック LLM サーバー
+│   ├── server/                     # Main gateway entrypoint (main.go)
+│   ├── mock_server/                # Built-in mock LLM upstream for local testing
+│   └── bench/                      # High-load benchmark tool (non-streaming & SSE)
 ├── internal/
-│   ├── domain/                     # 【ドメイン層】外部依存を持たない純粋な業務ルール・モデル
-│   │   ├── entity/                 # Chat, Tenant, Pricing, Usage, Error, Model
-│   │   ├── repository/             # CostStore / UsageStore インターフェース
-│   │   └── service/                # Adapter, UsageLogger, PricingEngine インターフェース
-│   ├── usecase/                    # 【ユースケース層】ドメインを組み合わせた業務シナリオ
-│   │   ├── auth_usecase.go         # テナント認証/解決・タグ抽出・クォータ残枠確認
-│   │   ├── chat_usecase.go         # 仮想モデル名解決・プロバイダー選択・モデル認可
-│   │   ├── admin_usecase.go        # 管理用 API・クォータ設定/利用量取得
-│   │   └── batch_usecase.go        # 月次締めレポート・残量低下アラート・残高補正
-│   ├── infrastructure/             # 【インフラ層】外部技術・フレームワークの具象実装
-│   │   ├── adapter/                # Microsoft Foundry / Bedrock (OpenAI 互換) アダプター
-│   │   ├── cache/                  # キャッシュ層デコレーター (ネガティブキャッシュ等)
-│   │   ├── config/                 # 環境変数ローダー (config.go)
-│   │   ├── cosmosdb/               # Azure Cosmos DB ストア実装 (NoSQL API)
-│   │   ├── dynamodb/               # DynamoDB ストア実装 (Single Table Design)
-│   │   ├── firestore/              # Google Cloud Firestore ストア実装
-│   │   ├── logger/                 # 非同期チャネル構造化コンソールロガー
-│   │   ├── metrics/                # Prometheus メトリクスコレクター
-│   │   ├── notifier/               # アプリ内通知・ログ出力アダプター
-│   │   ├── proxy/                  # LLM リバースプロキシ・SSE・Usage インターセプト
-│   │   ├── scheduler/              # 自律 Cron & 補正スケジューラー
-│   │   ├── sqlite/                 # SQLite ストア実装 (純 Go / CGO 不要)
-│   │   ├── store/                  # ストアファクトリ & 組み合わせ検証
-│   │   ├── valkey/                 # Valkey / Redis コストストア実装
-│   │   └── websocket/              # Realtime API WebSocket パススルー
-│   └── delivery/                   # 【プレゼンテーション層】入出力アダプター
+│   ├── domain/                     # [Domain Layer] Pure business rules & models (zero external deps)
+│   │   ├── entity/                 # Chat, Tenant, Pricing, Usage, Error, Model, Routing
+│   │   ├── repository/             # CostStore / UsageStore interfaces
+│   │   └── service/                # Adapter, UsageLogger, PricingEngine interfaces
+│   ├── usecase/                    # [UseCase Layer] Business workflows composing domain entities
+│   │   ├── auth_usecase.go         # Tenant resolution, tag extraction, monthly USD budget guard
+│   │   ├── chat_usecase.go         # Model alias resolution, provider selection, model allowlist
+│   │   ├── admin_usecase.go        # Admin APIs, limit CRUD, usage reporting, physical deletion
+│   │   └── batch_usecase.go        # Monthly reports, quota alerts, counter reconciliation
+│   ├── infrastructure/             # [Infrastructure Layer] Concrete external adapters & storage
+│   │   ├── adapter/                # Microsoft Foundry / Bedrock / Gemini adapters
+│   │   ├── cache/                  # Cache decorator (negative cache, config cache, batch flush)
+│   │   ├── config/                 # Environment variable loader & Fail-Fast validation (config.go)
+│   │   ├── cosmosdb/               # Azure Cosmos DB store (NoSQL API)
+│   │   ├── dynamodb/               # Amazon DynamoDB store (Single-Table Design)
+│   │   ├── firestore/              # Google Cloud Firestore store
+│   │   ├── logger/                 # Async channel structured console logger
+│   │   ├── memory/                 # In-memory store (tests & benchmarks only)
+│   │   ├── metrics/                # Prometheus metrics collector
+│   │   ├── notifier/               # In-app notification & log adapter
+│   │   ├── proxy/                  # Reverse proxy, SSE streaming, usage extraction, coalesced flush
+│   │   ├── scheduler/              # Autonomous cron & reconciliation scheduler
+│   │   ├── sqlite/                 # Pure-Go SQLite store (CGO-free)
+│   │   ├── store/                  # Store factory & backend combination validation
+│   │   ├── valkey/                 # Valkey / Redis hot-path cost store
+│   │   └── websocket/              # Realtime API WebSocket passthrough
+│   └── delivery/                   # [Delivery Layer] HTTP & API adapters
 │       └── http/
-│           ├── api.go              # Huma v2 OpenAPI 3.1 & Scalar ドキュメント自動生成
-│           ├── handler.go          # HTTP ハンドラ (/v1/chat/completions, /v1/realtime, /v1/usage 等)
-│           ├── admin_handler.go    # 管理用 API ハンドラ (/v1/admin/*)
-│           ├── middleware.go       # ゲートウェイ共有シークレット検証・認証・コンテキスト付与
-│           ├── cors.go             # CORS 設定ミドルウェア
-│           └── response.go         # レスポンスヘルパー
+│           ├── api.go              # Huma v2 OpenAPI 3.1 & Scalar UI registration
+│           ├── handler.go          # HTTP handlers (/v1/chat/completions, /v1/realtime, /v1/usage, etc.)
+│           ├── admin_handler.go    # Admin API handlers (/v1/admin/*)
+│           ├── middleware.go       # Gateway shared secret verification & context injection
+│           ├── cors.go             # CORS middleware
+│           └── response.go         # JSON response & error helpers
 ├── deploy/
-│   └── monitoring/                 # Prometheus & Grafana プロビジョニング・ダッシュボード
-├── pricing.json                    # モデル別単価表 JSON ファイル
-└── docs/                           # 詳細仕様ドキュメント群
+│   └── monitoring/                 # Prometheus & Grafana provisioning & dashboards
+├── pricing.json                    # Per-model USD pricing table & virtual aliases
+└── docs/                           # Technical specifications (English & docs/ja/ Japanese)
 ```
 
 ---
 
-## 3. ルーティング & プロバイダー解決
+## 3. Routing & Provider Resolution
 
-### 3.1 仮想モデルエイリアス (Model Alias Routing)
-クライアント側が特定のベンダー名・モデルバージョンを直接ハードコードせずに利用できるよう、仮想エイリアスによる解決を提供する。
+### 3.1 Virtual Model Aliases (Model Alias Routing)
 
-| 仮想エイリアス | 解決先モデル名 | ターゲットプロバイダー | 主な用途 |
-|---|---|---|---|
-| `fast`, `default` | `gpt-5.4-mini` | Microsoft Foundry | 高速応答、低レイテンシ、低コストタスク |
-| `smart`, `code` | `claude-3-5-sonnet`| Microsoft Foundry | 高度な推論、コーディング、複雑な指示追従 |
-| `flash` | `gemini-1.5-flash` | Google Gemini | 大規模コンテキスト、マルチモーダル、超高速処理 |
+Kura supports virtual model aliases so client applications avoid hardcoding specific vendor model versions:
 
-※ クライアントが実モデル名（例: `gpt-4o`, `anthropic.claude-3-5-sonnet-20240620-v1:0` 等）を直接指定した場合は、エイリアス変換を行わずそのまま各プロバイダーにルーティングされる。
+| Virtual Alias | Resolved Model | Target Provider | Typical Use Case |
+| :--- | :--- | :--- | :--- |
+| `fast`, `default` | `gpt-5.4-mini` | Microsoft Foundry | Low-latency, low-cost general tasks |
+| `smart`, `code` | `claude-3-5-sonnet` | Microsoft Foundry | Complex reasoning, coding, instruction following |
+| `flash` | `gemini-1.5-flash` | Google Gemini | Large context, multimodal, high-speed processing |
 
-### 3.2 日本データレジデンシー仕様 (Japan Data Residency)
-クライアントが `X-Data-Residency: japan` ヘッダーを付与した場合、Microsoft Foundry へのリクエストは自動的に東日本リージョン等の国内限定エンドポイント（環境変数 `MICROSOFT_FOUNDRY_ENDPOINT_JAPAN`）へルーティングされる。未指定時はグローバルエンドポイント（`MICROSOFT_FOUNDRY_ENDPOINT`）が使用される。
+> When a client specifies an explicit model ID (e.g., `gpt-4o`, `anthropic.claude-3-5-sonnet-20240620-v1:0`), Kura routes it directly without alias translation.
 
-### 3.3 未知パラメータの透過 (FR-06)
-各ベンダーの新機能パラメータ（例: OpenAI の `thinking: { type: "enabled", budget_tokens: 1024 }` や Anthropic の独自フィールド等）を受信した場合、Gateway は構造体定義外のキーを `ExtraFields` として保持し、プロバイダー向けリクエスト JSON へ無変換で復元・透過する。
+### 3.2 Japan Data Residency
 
----
+When a client sends `X-Data-Residency: japan`, Microsoft Foundry requests automatically route to the Japan-only endpoint (`MICROSOFT_FOUNDRY_ENDPOINT_JAPAN` or `data_residency: "japan"` candidates in `endpoints.json`). Otherwise, global endpoints (`MICROSOFT_FOUNDRY_ENDPOINT`) are used.
 
-## 4. ストアアーキテクチャ & キャッシュ層
+### 3.3 Unknown Parameter Passthrough (FR-06)
 
-### 4.1 コスト管理ストア (CostStore) と 集計結果ストア (UsageStore) の分離
-- **CostStore（ホットパス）**: 高速な残枠確認（ソフトリミット）とアトミックなコスト加算に特化（SQLite, DynamoDB, Cosmos DB, Firestore, Valkey/Redis）。
-- **UsageStore（永続・集計）**: 時系列の利用実績記録、月次レポート集計、分散ロック、通知永続化を担当（SQLite, DynamoDB, Cosmos DB, Firestore）。
-
-### 4.2 キャッシュ層（デコレーター）
-マルチコンテナ運用時、Hot パスにおけるストアへの負荷を最小化するため、キャッシュデコレーターを内包している：
-1. **ネガティブキャッシュ**: 予算超過判定されたテナントをローカルメモリに記録し、以降のリクエストをストアアクセスなしで即時 429 拒絶。
-2. **設定キャッシュ**: テナントの予算額・プラン設定をローカルキャッシュ（既定 TTL: 60 秒）。
-3. **残枠・バッチ加算キャッシュ**: オプションで残枠読み取りキャッシュおよび加算のバッファリングを提供。
+Vendor-specific or newly introduced parameters (e.g., `thinking: { type: "enabled", budget_tokens: 1024 }`, `reasoning_effort`) outside the core struct fields are preserved in `ExtraFields` and merged unchanged into the upstream request JSON.
 
 ---
 
-## 5. パフォーマンス & メモリアロケーション検証 (ベンチマーク)
+## 4. Storage Architecture & Caching Layer
 
-Kura では、大量のリクエストおよび長時間の SSE ストリーミング中継において Go ランタイムの GC（ガベージコレクション）負荷を最小限に抑えるため、ホットパスにおけるゼロアロケーション（Zero Allocation）および省メモリ設計を徹底している。
+### 4.1 Separation of `CostStore` and `UsageStore`
 
-### ベンチマーク実行方法
+- **`CostStore` (Hot Path)**: Optimized for fast monthly budget checks (soft-limit) and atomic cost increments (`sqlite`, `dynamodb`, `cosmosdb`, `firestore`, `valkey`/`redis`).
+- **`UsageStore` (Persistent / Analytics)**: Stores persistent monthly usage records, model breakdowns, distributed cron locks, and notifications (`sqlite`, `dynamodb`, `cosmosdb`, `firestore`).
+
+### 4.2 In-Memory Cache Decorator (`CachedCostStore`)
+
+For multi-container deployments (automatically bypassed when `COST_STORE=sqlite`), `CachedCostStore` minimizes remote store pressure on the hot path:
+
+1. **Negative Cache**: Caches quota-exceeded tenants locally so subsequent requests are rejected with `429` in O(1) without hitting the store.
+2. **Config Cache**: Caches service/tenant limit configurations locally (default TTL: 60s).
+3. **Optional Balance & Batch-Flush Cache**: Optionally caches balances and batches cost increments.
+
+---
+
+## 5. Performance & Benchmarking
+
+Kura minimizes GC pressure on hot paths and long-lived SSE streams through zero-allocation helpers and coalesced asynchronous usage flushing (`LLMProxy`).
+
 ```bash
-# 全ホットパスのベンチマーク実行
-go test -bench=. -benchmem -run=^# ./internal/...
+# Run Go microbenchmarks across all hot-path packages
+go test -bench=. -benchmem -run=^$ ./internal/domain/entity ./internal/usecase ./internal/infrastructure/adapter ./internal/infrastructure/metrics ./internal/infrastructure/proxy
+
+# Run high-load in-process load benchmark
+go run ./cmd/bench -n 1000000 -c 200
 ```
 
 ---
 
-## 6. 推奨構築構成 (Recommended Architectures)
-
-本番・社内共通基盤として Kura を運用する際の推奨構成モデル。
+## 6. Recommended Deployment Architectures
 
 ```mermaid
 flowchart TD
-    subgraph Clients["利用側アプリケーション"]
-        App1["一般社内サービス<br/>(OpenAI SDK)"]
-        App2["機密・個人情報処理サービス<br/>(X-Data-Residency: japan)"]
+    subgraph Clients["Client Applications"]
+        App1["Internal Services<br/>(OpenAI SDK)"]
+        App2["Confidential / PII Workloads<br/>(X-Data-Residency: japan)"]
     end
 
-    subgraph GatewayLayer["Kura ゲートウェイ層 (ECS / Cloud Run / K8s)"]
-        Kura["Kura (API Gateway)"]
-        CB["サーキットブレーカー<br/>(429 冷却 & 透過フェイルオーバー)"]
+    subgraph GatewayLayer["Kura Gateway Layer (ECS / Cloud Run / K8s)"]
+        Kura["Kura (LLM Gateway)"]
+        CB["Circuit Breaker<br/>(429 Cooldown & Transparent Failover)"]
     end
 
-    subgraph StorageLayer["ストレージ層"]
-        CostStore["CostStore (Hot: 残高)<br/>Valkey / Redis / NoSQL"]
-        UsageStore["UsageStore (Cold: 監査ログ)<br/>DynamoDB / Cosmos DB / Firestore"]
+    subgraph StorageLayer["Storage Layer"]
+        CostStore["CostStore (Hot: Balances)<br/>Valkey / Redis / NoSQL"]
+        UsageStore["UsageStore (Cold: Audit & Reports)<br/>DynamoDB / Cosmos DB / Firestore"]
     end
 
-    subgraph ProviderLayer["LLM プロバイダー層 (実エンドポイント)"]
-        subgraph Azure["Azure OpenAI"]
-            AzGlobal1["① Global Standard (Sub-1)<br/>gpt-4o, gpt-4o-mini"]
-            AzGlobal2["② Global Standard (Sub-2 / 予備)<br/>gpt-4o (429 フェイルオーバー用)"]
-            AzJapan["③ Japan East (国内専用)<br/>gpt-4o, gpt-4o-mini"]
+    subgraph ProviderLayer["Upstream LLM Providers"]
+        subgraph Azure["Azure OpenAI / Microsoft Foundry"]
+            AzGlobal1["1. Global Standard (Sub-1)<br/>gpt-4o, gpt-5.4-mini"]
+            AzGlobal2["2. Global Standard (Sub-2 / Backup)<br/>gpt-4o (429 Failover)"]
+            AzJapan["3. Japan East (Japan-Only)<br/>gpt-4o, gpt-5.4-mini"]
         end
-        subgraph AWS["AWS Bedrock"]
-            Bedrock["④ Bedrock (us-east-1)<br/>claude-3-5-sonnet, haiku"]
+        subgraph AWS["Amazon Bedrock"]
+            Bedrock["4. Bedrock (us-east-1)<br/>claude-3-5-sonnet, haiku"]
         end
         subgraph GCP["Google Cloud"]
-            Gemini["⑤ Gemini API<br/>gemini-1.5-pro, flash"]
+            Gemini["5. Gemini API<br/>gemini-1.5-pro, flash"]
         end
     end
 
@@ -194,31 +205,26 @@ flowchart TD
     Kura <--> CostStore
     Kura --> UsageStore
 
-    Kura -->|通常 GPT| AzGlobal1
-    AzGlobal1 -.->|429 発生時| AzGlobal2
-    Kura -->|国内指定| AzJapan
+    Kura -->|Default GPT| AzGlobal1
+    AzGlobal1 -.->|On 429| AzGlobal2
+    Kura -->|Japan Residency| AzJapan
     Kura -->|Claude| Bedrock
     Kura -->|Gemini| Gemini
 ```
 
-### 6.1 LLM エンドポイント構成（プロバイダー層）
+### 6.1 Endpoint Pool Layout
 
-| No | 用途 | プロバイダー / リージョン | 担当モデル | 役割・特徴 |
+| # | Purpose | Provider / Region | Models | Role |
 | :---: | :--- | :--- | :--- | :--- |
-| **1** | **GPT 主系** | Azure OpenAI (Global Standard - Sub A) | `gpt-4o`, `gpt-4o-mini` | 平時の大半のトラフィックを処理 |
-| **2** | **GPT 副系** | Azure OpenAI (Global Standard - Sub B) | `gpt-4o` | 主系が 429 になった時の**自動フェイルオーバー先** |
-| **3** | **国内専用** | Azure OpenAI (Japan East) | `gpt-4o`, `gpt-4o-mini` | `X-Data-Residency: japan` 指定時のみ使用 |
-| **4** | **Claude 系** | AWS Bedrock (`us-east-1` または `ap-northeast-1`) | `claude-3-5-sonnet`, `haiku` | 高度なコーディング・長文解析 |
-| **5** | **Gemini 系** | Google Gemini (Official) | `gemini-1.5-flash`, `pro` | 超高速・マルチモーダル・低コスト |
+| **1** | **GPT Primary** | Azure OpenAI (Global Standard - Sub A) | `gpt-4o`, `gpt-5.4-mini` | Handles primary traffic |
+| **2** | **GPT Failover** | Azure OpenAI (Global Standard - Sub B) | `gpt-4o` | Automatic failover target on `429` / `503` |
+| **3** | **Japan-Only** | Azure OpenAI (Japan East) | `gpt-4o`, `gpt-5.4-mini` | Used exclusively when `X-Data-Residency: japan` |
+| **4** | **Claude** | Amazon Bedrock (`us-east-1` or `ap-northeast-1`) | `claude-3-5-sonnet`, `haiku` | Coding, complex reasoning, long-context analysis |
+| **5** | **Gemini** | Google Gemini (AI Studio) | `gemini-1.5-flash`, `pro` | High-speed, multimodal, cost-efficient tasks |
 
-### 6.2 ストレージ選定方針
+### 6.2 Storage Selection Guidelines
 
-- **小規模・PoC（単一コンテナ運用）**:
-  - `COST_STORE=sqlite` / `USAGE_STORE=sqlite`（追加インフラ不要）
-- **AWS 本番環境（マルチコンテナ・水平スケール）**:
-  - `COST_STORE=valkey`（ElastiCache for Valkey / Redis） + `USAGE_STORE=dynamodb`
-- **Azure 本番環境（マルチコンテナ・水平スケール）**:
-  - `COST_STORE=cosmosdb` + `USAGE_STORE=cosmosdb`
-- **Google Cloud 本番環境（マルチコンテナ・水平スケール）**:
-  - `COST_STORE=firestore` + `USAGE_STORE=firestore`
-
+- **Small-scale / PoC (Single Container)**: `COST_STORE=sqlite` + `USAGE_STORE=sqlite` (zero external infra).
+- **AWS Production (Horizontal Scale-Out)**: `COST_STORE=dynamodb` + `USAGE_STORE=dynamodb` (or `COST_STORE=valkey` + `USAGE_STORE=dynamodb`).
+- **Azure Production (Horizontal Scale-Out)**: `COST_STORE=cosmosdb` + `USAGE_STORE=cosmosdb`.
+- **Google Cloud Production (Horizontal Scale-Out)**: `COST_STORE=firestore` + `USAGE_STORE=firestore`.

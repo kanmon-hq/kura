@@ -1,50 +1,55 @@
-# スケジューラー & オブザーバビリティ仕様書
+# Scheduler & Observability Specification
 
-## 1. 概要
-Kura は、外部の AWS EventBridge や AWS Lambda を必要とせず、Go サーバープロセス内（Goroutine）で自律的に動作する内蔵バッチスケジューラー（`CronScheduler`）を備えている。
-また、メインのリクエスト処理を一切ブロックしない非同期構造化ロガーにより、CloudWatch Logs や Firehose への低遅延なログ転送を実現する。
+**English** | [日本語](ja/scheduler-and-observability.md)
 
----
+## 1. Overview
 
-## 2. 内蔵バッチスケジューラー (In-Process Scheduler)
-
-### 2.1 定期ジョブ一覧
-日本標準時 (JST) 基準で以下の定期バッチが自動実行される。
-
-| ジョブ名 | 実行スケジュール | ロックキー形式 | TTL | 処理内容 |
-|---|---|---|---|---|
-| **月次締めレポート通知**<br>(`monthly_report`) | 毎月1日 00:05 (JST) | `monthly_report#<YYYY-MM>` | 30日 | 前月の全サービス・全テナントのトークン消費量・概算コストを集計し、Slack / アプリ内通知へ配信。 |
-| **クォータ残量低下アラート**<br>(`quota_alerts`) | 毎時 00分 (JST) | `quota_alert#<YYYY-MM-DD-HH>` | 1時間 | `capped` プランで月次予算消費率が 80% / 90% を超過したテナントを検知し、Slack / アプリ内通知へ警告配信。 |
-| **残高補正ジョブ**<br>(`reconcile`) | 一定間隔（既定: 300秒） | `reconcile#<YYYY-MM>` | 10分 | Valkey/Redis コストストアの残高を集計結果ストアの実績データから再構築・同期。 |
-
-※ 管理用 API（`POST /v1/admin/jobs/run`, `POST /v1/admin/jobs/reconcile`）から手動で即時トリガー実行することも可能。
-
-### 2.2 分散ロックによる二重実行防止
-マルチコンテナ構成（Auto Scaling）時でも、同一バッチの二重実行を防止するため、集計結果ストア（DynamoDB, Cosmos DB, Firestore, SQLite）を用いた分散ロック制御を行う。
-
-1. 実行タイミングで一意のロックキー（例: `LOCK#monthly_report#2026-09`）を作成。
-2. ストアへ条件付き書き込みまたはトランザクションロックを試行。
-3. ロック獲得に成功したインスタンスのみがジョブを実行し、他インスタンスはスキップ。
-4. 有効期限を設定することで、ジョブ異常終了時でも一定時間後にロックが自動解放される。
+Kura embeds an in-process cron scheduler (`CronScheduler`) so monthly reporting, budget alerting, and counter reconciliation run autonomously inside the Go binary without external AWS EventBridge or Lambda infrastructure.  
+It also emits non-blocking, structured JSON usage logs and native Prometheus metrics.
 
 ---
 
-## 3. オブザーバビリティ & 構造化ログ
+## 2. Built-in Batch Scheduler (`CronScheduler`)
 
-### 3.1 非同期ロギングアーキテクチャ
-Gateway のリバースプロキシ層は、リクエスト完了時に `UsageLogEvent` を Go チャネル（デフォルトバッファサイズ: 10,000）へ投入し、即座にクライアントへ制御を返す。バックグラウンド Goroutine がチャネルから順次取り出し、標準出力 (`stdout`) へ 1 行 1 JSON 形式で出力する。
+### 2.1 Scheduled Jobs (JST / UTC+9)
 
-```
-Client <─── Gateway Proxy (即時レスポンス)
-                 │ (非同期投入)
+| Job Name | Schedule | Distributed Lock Key | TTL | Description |
+| :--- | :--- | :--- | :--- | :--- |
+| **Monthly Settlement Report** (`monthly_report`) | 1st of each month at `00:05 JST` | `monthly_report#<YYYY-MM>` | 30 days | Aggregates prior-month token & USD spend across all services/tenants and writes notification summaries |
+| **Quota Alert Check** (`quota_alerts`) | Hourly at `:00 JST` | `quota_alert#<YYYY-MM-DD-HH>` | 1 hour | Detects `capped` tenants exceeding 80% / 90% monthly budget utilization and emits alerts |
+| **Balance Reconciliation** (`reconcile`) | Periodic (`RECONCILE_INTERVAL_SECONDS`) | `reconcile#<YYYY-MM>` | 10 min | Rebuilds `CostStore` (e.g., Valkey/Redis) balances from authoritative `UsageStore` records |
+
+> All jobs can also be triggered manually via `POST /v1/admin/jobs/run` and `POST /v1/admin/jobs/reconcile`.
+
+### 2.2 Distributed Locking
+
+To prevent duplicate job execution across auto-scaled containers, Kura acquires a TTL-bounded lock in `UsageStore` (`DynamoDB`, `Cosmos DB`, `Firestore`, or `SQLite`):
+
+1. Constructs a deterministic lock key (e.g., `LOCK#monthly_report#2026-09`).
+2. Attempts a conditional write / transactional lock acquisition.
+3. Only the instance acquiring the lock executes the job; peer instances skip cleanly.
+4. TTL expiration ensures locks are automatically released if an instance terminates unexpectedly.
+
+---
+
+## 3. Observability & Structured Logging
+
+### 3.1 Async Logging Architecture
+
+When a request finishes, `LLMProxy` enqueues a `UsageLogEvent` onto a buffered Go channel (default `LOG_CHANNEL_BUFFER_SIZE=10000`) and returns immediately without blocking the response. A background worker writes single-line JSON events to `stdout` for ingestion by CloudWatch Logs, Firehose, or Fluent Bit.
+
+```text
+Client <─── Gateway Proxy (immediate response)
+                 │ (non-blocking enqueue)
                  v
          Go Channel Buffer (10,000)
                  │
-                 v (バックグラウンド Worker)
-         stdout (JSON 構造化ログ) ───> CloudWatch Logs / Firehose
+                 v (background worker)
+         stdout (JSON lines) ───> CloudWatch Logs / Firehose / Loki
 ```
 
-### 3.2 ログイベント形式 (`UsageLogEvent`)
+### 3.2 `UsageLogEvent` Schema
+
 ```json
 {
   "request_id": "4b421984-d6a1-48b0-a822-cc3b872bf01a",
@@ -70,24 +75,24 @@ Client <─── Gateway Proxy (即時レスポンス)
 }
 ```
 
-### 3.3 分散トレーシング (W3C Trace Context)
-リクエストヘッダーに含まれる `traceparent` および `X-Request-ID` をプロバイダー側へ透過的に中継し、Gateway 前後のマイクロサービスと一気通貫した分散トレース（AWS X-Ray / OpenTelemetry 等）を維持する。
+### 3.3 Distributed Tracing (W3C Trace Context)
 
-### 3.4 Prometheus メトリクス (`/metrics`)
-Gateway は標準で Prometheus スクレイピング用エンドポイント（`GET /metrics`）を公開しており、Grafana、Datadog、CloudWatch Agent、OpenTelemetry Collector 等によるリアルタイム監視に対応している。
+Kura transparently forwards `traceparent` and `X-Request-ID` headers to upstream providers for end-to-end tracing across OpenTelemetry and AWS X-Ray.
 
-| メトリクス名 | 種別 | ラベル | 説明 |
-|---|:---:|---|---|
-| `kura_requests_total` | Counter | `model`, `status`, `stream`, `service_id` | HTTP / WebSocket リクエスト総数 |
-| `kura_tokens_total` | Counter | `model`, `type`, `service_id` | 累積トークン消費量 |
-| `kura_request_duration_seconds` | Histogram | `model`, `stream`, `status` | リクエスト全体の所要時間（レイテンシー分布） |
-| `kura_time_to_first_token_seconds` | Histogram | `model` | ストリーミング時の初速トークン生成時間 (TTFT) |
-| `kura_estimated_cost_usd_total` | Counter | `model`, `service_id` | トークン消費に基づく概算コスト累計 (USD) |
-| `kura_active_requests` | Gauge | なし | 現在処理中のアクティブ接続数 |
-| `kura_gateway_auth_failures_total` | Counter | なし | ゲートウェイ共有シークレット認証失敗総数 |
-| `kura_cache_hits_total` | Counter | `type` | キャッシュヒット回数 |
-| `kura_cache_misses_total` | Counter | `type` | キャッシュミス回数 |
-| `kura_cache_negative_rejections_total` | Counter | `service_id` | ネガティブキャッシュによる 429 即時遮断数 |
-| `kura_cache_flush_total` | Counter | なし | キャッシュバッチ書き込みフラッシュ回数 |
-| `kura_cache_buffered_cost_usd` | Gauge | なし | バッファ内未反映コスト額 (USD) |
-| `go_*`, `process_*` | Various | なし | Go ランタイムおよびプロセスメトリクス |
+### 3.4 Prometheus Metrics (`GET /metrics`)
+
+| Metric | Type | Labels | Description |
+| :--- | :---: | :--- | :--- |
+| `kura_requests_total` | Counter | `model`, `status`, `stream`, `service_id` | Total proxied HTTP / WebSocket requests |
+| `kura_tokens_total` | Counter | `model`, `type`, `service_id` | Cumulative token consumption |
+| `kura_request_duration_seconds` | Histogram | `model`, `stream`, `status` | End-to-end request latency distribution |
+| `kura_time_to_first_token_seconds` | Histogram | `model` | Streaming Time To First Token (TTFT) |
+| `kura_estimated_cost_usd_total` | Counter | `model`, `service_id` | Cumulative estimated USD cost |
+| `kura_active_requests` | Gauge | *(none)* | Current in-flight active requests |
+| `kura_gateway_auth_failures_total` | Counter | *(none)* | Total `X-Gateway-Secret` auth failures |
+| `kura_cache_hits_total` | Counter | `type` | Cache hit count |
+| `kura_cache_misses_total` | Counter | `type` | Cache miss count |
+| `kura_cache_negative_rejections_total` | Counter | `service_id` | Fast `429` rejections via negative cache |
+| `kura_cache_flush_total` | Counter | *(none)* | Cache batch flush count |
+| `kura_cache_buffered_cost_usd` | Gauge | *(none)* | Pending buffered USD cost in cache |
+| `go_*`, `process_*` | Various | *(none)* | Standard Go runtime and process metrics |
