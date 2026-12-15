@@ -104,8 +104,8 @@ func Load() *Config {
 		AzureOpenAIEndpointJapan:       getEnv("MICROSOFT_FOUNDRY_ENDPOINT_JAPAN", getEnv("FOUNDRY_ENDPOINT_JAPAN", getEnv("AZURE_OPENAI_ENDPOINT_JAPAN", ""))),
 		DefaultBillingType:             getEnv("DEFAULT_BILLING_TYPE", "payg"),
 		EnableInternalCron:             getEnvAsBool("ENABLE_INTERNAL_CRON", true),
-		DocsPath:                       getEnvPath("DOCS_PATH", "/docs"),       // 空文字または "none"/"off" で無効化
-		OpenAPIPath:                    getEnvPath("OPENAPI_PATH", "/openapi"), // 空文字または "none"/"off" で無効化
+		DocsPath:                       getEnvPath("DOCS_PATH", ""),    // 空文字または "none"/"off" で無効化 (既定: 無効)
+		OpenAPIPath:                    getEnvPath("OPENAPI_PATH", ""), // 空文字または "none"/"off" で無効化 (既定: 無効)
 		CORSAllowedOrigins:             parseCORSAllowedOrigins(os.Getenv("CORS_ALLOWED_ORIGINS")),
 		EnforceTollgateAuth:            getEnvAsBool("ENFORCE_TOLLGATE_AUTH", false),
 

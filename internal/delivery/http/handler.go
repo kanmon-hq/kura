@@ -57,14 +57,12 @@ func (h *Handler) Liveness(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	WriteJSON(w, http.StatusOK, map[string]string{
-		"status": "alive",
+		"status":  "alive",
+		"service": "kura",
 	})
 }
 
-// Readiness はトラフィック受付準備完了の監視用エンドポイント (GET /readyz)
-// 1. シャットダウン移行中の場合は即座に 503 を返し、ロードバランサに新規流入を止めさせる
-// 2. DynamoDB / メモリストアの疎通を確認する
-func (h *Handler) Readiness(w http.ResponseWriter, r *http.Request) {
+func (h *Handler) probeDependencies(w http.ResponseWriter, r *http.Request, okStatus string) {
 	if r.Method != http.MethodGet {
 		w.WriteHeader(http.StatusMethodNotAllowed)
 		return
@@ -73,6 +71,7 @@ func (h *Handler) Readiness(w http.ResponseWriter, r *http.Request) {
 	if h.isShuttingDown.Load() {
 		WriteJSON(w, http.StatusServiceUnavailable, map[string]any{
 			"status":  "terminating",
+			"service": "kura",
 			"message": "server is gracefully shutting down",
 		})
 		return
@@ -84,9 +83,11 @@ func (h *Handler) Readiness(w http.ResponseWriter, r *http.Request) {
 
 		if err := h.costStore.Ping(ctx); err != nil {
 			WriteJSON(w, http.StatusServiceUnavailable, map[string]any{
-				"status":  "degraded",
-				"message": "cost store health check failed",
-				"error":   err.Error(),
+				"status":   "degraded",
+				"service":  "kura",
+				"database": "disconnected",
+				"message":  "cost store health check failed",
+				"error":    err.Error(),
 			})
 			return
 		}
@@ -98,23 +99,31 @@ func (h *Handler) Readiness(w http.ResponseWriter, r *http.Request) {
 
 		if err := h.usageStore.Ping(ctx); err != nil {
 			WriteJSON(w, http.StatusServiceUnavailable, map[string]any{
-				"status":  "degraded",
-				"message": "usage store health check failed",
-				"error":   err.Error(),
+				"status":   "degraded",
+				"service":  "kura",
+				"database": "disconnected",
+				"message":  "usage store health check failed",
+				"error":    err.Error(),
 			})
 			return
 		}
 	}
 
 	WriteJSON(w, http.StatusOK, map[string]any{
-		"status":   "ready",
+		"status":   okStatus,
+		"service":  "kura",
 		"database": "connected",
 	})
 }
 
+// Readiness はトラフィック受付準備完了の監視用エンドポイント (GET /readyz)
+func (h *Handler) Readiness(w http.ResponseWriter, r *http.Request) {
+	h.probeDependencies(w, r, "ready")
+}
+
 // HealthCheck は総合ヘルスチェック用エンドポイント (GET /healthz)
 func (h *Handler) HealthCheck(w http.ResponseWriter, r *http.Request) {
-	h.Readiness(w, r)
+	h.probeDependencies(w, r, "ok")
 }
 
 // ChatCompletions は OpenAI 互換のチャット補完エンドポイント (POST /v1/chat/completions)

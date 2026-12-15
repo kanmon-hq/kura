@@ -31,6 +31,7 @@ func init() {
 type HealthOutput struct {
 	Body struct {
 		Status   string `json:"status" example:"ok" doc:"ゲートウェイの稼働ステータス"`
+		Service  string `json:"service" example:"kura" doc:"サービス名"`
 		Database string `json:"database,omitempty" example:"connected" doc:"データベース疎通ステータス"`
 		Message  string `json:"message,omitempty" doc:"ステータスメッセージ"`
 	}
@@ -328,7 +329,11 @@ func SetupHumaAPI(
 	openAPIPath string,
 ) huma.API {
 	config := huma.DefaultConfig("Kura", "2.0.0")
-	config.OpenAPIPath = openAPIPath
+	if openAPIPath != "" {
+		config.OpenAPIPath = strings.TrimSuffix(openAPIPath, ".json")
+	} else {
+		config.OpenAPIPath = ""
+	}
 	config.Info.Description = "Azure OpenAI、Anthropic Claude、Google Gemini に対応したマルチテナント向け高パフォーマンス LLM API ゲートウェイ。DynamoDB によるトークン計測・コスト算出、完全従量課金 / 上限設定プラン、仮想モデルエイリアス (fast, smart, flash)、日本データレジデンシーに対応。"
 
 	if openAPIPath != "" && docsPath != "" {
@@ -381,6 +386,7 @@ func SetupHumaAPI(
 	healthHandler := func(ctx context.Context, input *struct{}) (*HealthOutput, error) {
 		out := &HealthOutput{}
 		out.Body.Status = "ok"
+		out.Body.Service = "kura"
 		out.Body.Database = "connected"
 		return out, nil
 	}
@@ -397,6 +403,7 @@ func SetupHumaAPI(
 	liveHandler := func(ctx context.Context, input *struct{}) (*HealthOutput, error) {
 		out := &HealthOutput{}
 		out.Body.Status = "alive"
+		out.Body.Service = "kura"
 		return out, nil
 	}
 	huma.Register(api, huma.Operation{
@@ -415,6 +422,7 @@ func SetupHumaAPI(
 		}
 		out := &HealthOutput{}
 		out.Body.Status = "ready"
+		out.Body.Service = "kura"
 		out.Body.Database = "connected"
 		return out, nil
 	}

@@ -198,8 +198,8 @@ Auth: None.
 | `ADMIN_API_KEY` | `""` | Bearer / `X-Admin-Secret` secret(s) for `/v1/admin/*` (comma-separated) |
 | `ADMIN_API_KEY_PREVIOUS` | `""` | Previous admin API key(s) for zero-downtime rotation |
 | `CORS_ALLOWED_ORIGINS` | `""` | Comma-separated allowed CORS origins or `*`; disabled when empty |
-| `DOCS_PATH` | `/docs` | Scalar UI path (`""`/`none`/`off`/`false` disables) |
-| `OPENAPI_PATH` | `/openapi` | OpenAPI 3.1 path (`""`/`none`/`off`/`false` disables) |
+| `DOCS_PATH` | `""` | Scalar UI path (e.g. `/docs`; disabled when empty) |
+| `OPENAPI_PATH` | `""` | OpenAPI 3.1 path (e.g. `/openapi.json`; disabled when empty) |
 | `COST_STORE` | `sqlite` | `sqlite` \| `dynamodb` \| `cosmosdb` \| `firestore` \| `valkey` \| `redis` |
 | `USAGE_STORE` | `sqlite` | `sqlite` \| `dynamodb` \| `cosmosdb` \| `firestore` |
 | `SQLITE_PATH` | `./data/kura.db` | SQLite DB file path |
