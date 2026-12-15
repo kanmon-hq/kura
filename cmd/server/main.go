@@ -200,7 +200,7 @@ func main() {
 	}
 	authMiddleware := delivery.NewAuthMiddleware(authUseCase, gatewayAuthConfig, promMetrics)
 	handler := delivery.NewHandler(chatUseCase, realtimeProxy, costStore, usageStore, authUseCase)
-	adminHandler := delivery.NewAdminHandler(adminUseCase, batchUseCase, cfg.AdminAPIKey)
+	adminHandler := delivery.NewAdminHandlerWithKeys(adminUseCase, batchUseCase, cfg.ValidAdminAPIKeys())
 
 	// 7. ルーティング & Huma v2 (OpenAPI 3.1 & Scalar 自動生成) 設定
 	mux := http.NewServeMux()

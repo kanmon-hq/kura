@@ -15,17 +15,41 @@ import (
 
 // AdminHandler は管理者向け API ハンドラ群
 type AdminHandler struct {
-	adminUseCase usecase.AdminUseCase
-	batchUseCase usecase.BatchUseCase
-	adminAPIKey  string
+	adminUseCase   usecase.AdminUseCase
+	batchUseCase   usecase.BatchUseCase
+	validAdminKeys []string
+}
+
+func parseAdminKeys(rawKeys ...string) []string {
+	seen := make(map[string]struct{})
+	var out []string
+	for _, raw := range rawKeys {
+		for _, part := range strings.Split(raw, ",") {
+			k := strings.TrimSpace(part)
+			if k == "" {
+				continue
+			}
+			if _, exists := seen[k]; exists {
+				continue
+			}
+			seen[k] = struct{}{}
+			out = append(out, k)
+		}
+	}
+	return out
 }
 
 // NewAdminHandler は AdminHandler インスタンスを生成する
 func NewAdminHandler(adminUseCase usecase.AdminUseCase, batchUseCase usecase.BatchUseCase, adminAPIKey string) *AdminHandler {
+	return NewAdminHandlerWithKeys(adminUseCase, batchUseCase, parseAdminKeys(adminAPIKey))
+}
+
+// NewAdminHandlerWithKeys は複数の有効な管理者 API キー (ローテーション対応) を持つ AdminHandler を生成する
+func NewAdminHandlerWithKeys(adminUseCase usecase.AdminUseCase, batchUseCase usecase.BatchUseCase, validKeys []string) *AdminHandler {
 	return &AdminHandler{
-		adminUseCase: adminUseCase,
-		batchUseCase: batchUseCase,
-		adminAPIKey:  adminAPIKey,
+		adminUseCase:   adminUseCase,
+		batchUseCase:   batchUseCase,
+		validAdminKeys: parseAdminKeys(validKeys...),
 	}
 }
 
@@ -39,26 +63,47 @@ func (h *AdminHandler) UseCase() usecase.AdminUseCase {
 	return h.adminUseCase
 }
 
-// VerifyKey は渡されたキー文字列が管理者キーと一致するか検証する
+// VerifyKey は渡されたキー文字列が有効な管理者キーのいずれかと一致するか定数時間で検証する
 func (h *AdminHandler) VerifyKey(key string) bool {
-	if h.adminAPIKey == "" {
-		return false // 未設定時はアクセス拒否
+	if len(h.validAdminKeys) == 0 {
+		return false // 未設定時はアクセス拒否 (Fail-Fast)
 	}
-	if strings.HasPrefix(key, "Bearer ") {
-		key = strings.TrimPrefix(key, "Bearer ")
+	trimmed := strings.TrimSpace(key)
+	if strings.HasPrefix(trimmed, "Bearer ") {
+		trimmed = strings.TrimSpace(strings.TrimPrefix(trimmed, "Bearer "))
 	}
-	return subtle.ConstantTimeCompare([]byte(key), []byte(h.adminAPIKey)) == 1
+	if trimmed == "" {
+		return false
+	}
+	providedBytes := []byte(trimmed)
+	matched := 0
+	for _, expected := range h.validAdminKeys {
+		expectedBytes := []byte(expected)
+		candidate := providedBytes
+		lengthMatch := 1
+		if len(candidate) != len(expectedBytes) {
+			lengthMatch = 0
+			candidate = expectedBytes
+		}
+		if subtle.ConstantTimeCompare(candidate, expectedBytes) == 1 && lengthMatch == 1 {
+			matched = 1
+		}
+	}
+	return matched == 1
 }
 
-// verifyAdminAuth は管理者キーを検証する (Authorization: Bearer <ADMIN_KEY>)
+// verifyAdminAuth は管理者キーを検証する (Authorization: Bearer <ADMIN_KEY> または X-Admin-Secret)
 func (h *AdminHandler) verifyAdminAuth(r *http.Request) bool {
-	if h.adminAPIKey == "" {
+	if len(h.validAdminKeys) == 0 {
 		return false // 未設定時はアクセス拒否
 	}
 
 	authHeader := r.Header.Get("Authorization")
 	if strings.HasPrefix(authHeader, "Bearer ") {
 		return h.VerifyKey(authHeader)
+	}
+	if adminSecret := strings.TrimSpace(r.Header.Get("X-Admin-Secret")); adminSecret != "" {
+		return h.VerifyKey(adminSecret)
 	}
 
 	return false

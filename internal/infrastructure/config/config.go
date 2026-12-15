@@ -42,6 +42,7 @@ type Config struct {
 	EndpointsFilePath              string
 	UnknownModelPolicy             string // "warn" | "reject"
 	AdminAPIKey                    string
+	AdminAPIKeyPrevious            string
 	AzureOpenAIEndpointJapan       string
 	DefaultBillingType             string
 	EnableInternalCron             bool
@@ -99,6 +100,7 @@ func Load() *Config {
 		EndpointsFilePath:              getEnv("ENDPOINTS_FILE", "endpoints.json"),
 		UnknownModelPolicy:             getEnv("UNKNOWN_MODEL_POLICY", "warn"),
 		AdminAPIKey:                    getEnv("ADMIN_API_KEY", ""),
+		AdminAPIKeyPrevious:            getEnv("ADMIN_API_KEY_PREVIOUS", ""),
 		AzureOpenAIEndpointJapan:       getEnv("MICROSOFT_FOUNDRY_ENDPOINT_JAPAN", getEnv("FOUNDRY_ENDPOINT_JAPAN", getEnv("AZURE_OPENAI_ENDPOINT_JAPAN", ""))),
 		DefaultBillingType:             getEnv("DEFAULT_BILLING_TYPE", "payg"),
 		EnableInternalCron:             getEnvAsBool("ENABLE_INTERNAL_CRON", true),
@@ -198,6 +200,14 @@ func getEnvAsInt(key string, defaultVal int) int {
 		return defaultVal
 	}
 	return val
+}
+
+// ValidAdminAPIKeys は ADMIN_API_KEY および ADMIN_API_KEY_PREVIOUS から有効な管理キー一覧を重複除去して返す。
+func (c *Config) ValidAdminAPIKeys() []string {
+	if c == nil {
+		return nil
+	}
+	return splitUniqueCSV(nil, c.AdminAPIKey, c.AdminAPIKeyPrevious)
 }
 
 func parseCORSAllowedOrigins(raw string) []string {

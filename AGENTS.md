@@ -196,6 +196,7 @@ Auth: None.
 | `INSECURE_NO_GATEWAY_AUTH` | `false` | Local dev bypass only |
 | `ENFORCE_TOLLGATE_AUTH` | `false` | Require `X-Key-ID` header |
 | `ADMIN_API_KEY` | `""` | Bearer / `X-Admin-Secret` secret(s) for `/v1/admin/*` (comma-separated) |
+| `ADMIN_API_KEY_PREVIOUS` | `""` | Previous admin API key(s) for zero-downtime rotation |
 | `CORS_ALLOWED_ORIGINS` | `""` | Comma-separated allowed CORS origins or `*`; disabled when empty |
 | `DOCS_PATH` | `/docs` | Scalar UI path (`""`/`none`/`off`/`false` disables) |
 | `OPENAPI_PATH` | `/openapi` | OpenAPI 3.1 path (`""`/`none`/`off`/`false` disables) |

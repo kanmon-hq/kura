@@ -151,6 +151,7 @@ type KeyUsageOutput struct {
 // AdminUsageInput は管理者向け利用実績取得入力型
 type AdminUsageInput struct {
 	Authorization string `header:"Authorization" doc:"管理者用マスター API キー (Bearer 形式)" example:"Bearer sk-admin-master-key"`
+	AdminSecret   string `header:"X-Admin-Secret" doc:"管理者用マスター API キー (X-Admin-Secret 互換ヘッダー)"`
 	ServiceID     string `query:"service_id" doc:"集計対象のサービス識別子" required:"true" example:"demo-service"`
 	Month         string `query:"month" doc:"対象月 (YYYY-MM形式、省略時は当月)" example:"2026-09"`
 }
@@ -163,6 +164,7 @@ type AdminUsageOutput struct {
 // AdminLimitsInput は管理者向けリミット設定入力型
 type AdminLimitsInput struct {
 	Authorization string                  `header:"Authorization" doc:"管理者用マスター API キー (Bearer 形式)" example:"Bearer sk-admin-master-key"`
+	AdminSecret   string                  `header:"X-Admin-Secret" doc:"管理者用マスター API キー (X-Admin-Secret 互換ヘッダー)"`
 	Body          usecase.SetLimitRequest `doc:"テナントクォータおよび課金プラン設定ペイロード"`
 }
 
@@ -177,6 +179,7 @@ type AdminLimitsOutput struct {
 // AdminRunJobInput はバッチジョブ手動実行入力型
 type AdminRunJobInput struct {
 	Authorization string `header:"Authorization" doc:"管理者用マスター API キー (Bearer 形式)" example:"Bearer sk-admin-master-key"`
+	AdminSecret   string `header:"X-Admin-Secret" doc:"管理者用マスター API キー (X-Admin-Secret 互換ヘッダー)"`
 	Body          struct {
 		JobName string `json:"job_name" required:"true" doc:"実行するジョブ名 (monthly_settlement または quota_alert)" example:"monthly_settlement"`
 	}
@@ -193,6 +196,7 @@ type AdminRunJobOutput struct {
 // AdminListNotificationsInput は管理者向けアプリ内通知一覧取得入力型
 type AdminListNotificationsInput struct {
 	Authorization string `header:"Authorization" doc:"管理者用マスター API キー (Bearer 形式)" example:"Bearer sk-admin-master-key"`
+	AdminSecret   string `header:"X-Admin-Secret" doc:"管理者用マスター API キー (X-Admin-Secret 互換ヘッダー)"`
 	Limit         int    `query:"limit" doc:"取得上限件数 (最大100件、デフォルト20件)" example:"20"`
 }
 
@@ -206,6 +210,7 @@ type AdminListNotificationsOutput struct {
 // AdminDeleteTenantInput はテナントデータ物理削除入力型
 type AdminDeleteTenantInput struct {
 	Authorization string `header:"Authorization" doc:"管理者用マスター API キー (Bearer 形式)" example:"Bearer sk-admin-master-key"`
+	AdminSecret   string `header:"X-Admin-Secret" doc:"管理者用マスター API キー (X-Admin-Secret 互換ヘッダー)"`
 	ServiceID     string `path:"service_id" doc:"サービス識別子" required:"true" example:"payment-service"`
 	TenantID      string `path:"tenant_id" doc:"削除対象テナント識別子" required:"true" example:"tenant-corp-a"`
 }
@@ -223,6 +228,7 @@ type AdminDeleteTenantOutput struct {
 // AdminDeleteServiceInput はサービスデータ物理削除入力型
 type AdminDeleteServiceInput struct {
 	Authorization string `header:"Authorization" doc:"管理者用マスター API キー (Bearer 形式)" example:"Bearer sk-admin-master-key"`
+	AdminSecret   string `header:"X-Admin-Secret" doc:"管理者用マスター API キー (X-Admin-Secret 互換ヘッダー)"`
 	ServiceID     string `path:"service_id" doc:"削除対象サービス識別子" required:"true" example:"payment-service"`
 }
 
@@ -238,6 +244,7 @@ type AdminDeleteServiceOutput struct {
 // AdminListServicesInput は登録サービス一覧取得入力型
 type AdminListServicesInput struct {
 	Authorization string `header:"Authorization" doc:"管理者用マスター API キー (Bearer 形式)" example:"Bearer sk-admin-master-key"`
+	AdminSecret   string `header:"X-Admin-Secret" doc:"管理者用マスター API キー (X-Admin-Secret 互換ヘッダー)"`
 }
 
 // AdminListServicesOutput は登録サービス一覧取得出力型
@@ -250,6 +257,7 @@ type AdminListServicesOutput struct {
 // AdminListTenantsInput は指定サービス配下の登録テナント一覧取得入力型
 type AdminListTenantsInput struct {
 	Authorization string `header:"Authorization" doc:"管理者用マスター API キー (Bearer 形式)" example:"Bearer sk-admin-master-key"`
+	AdminSecret   string `header:"X-Admin-Secret" doc:"管理者用マスター API キー (X-Admin-Secret 互換ヘッダー)"`
 	ServiceID     string `path:"service_id" doc:"サービス識別子" required:"true" example:"payment-service"`
 }
 
@@ -284,12 +292,15 @@ type ServiceDeleteTenantInput struct {
 	TargetTenant  string `path:"tenant_id" doc:"削除対象テナント識別子" required:"true" example:"tenant-corp-a"`
 }
 
-// verifyAdmin は管理者キーの適合性を検証する
-func verifyAdmin(adminHandler *AdminHandler, authHeader string) bool {
+// verifyAdmin は管理者キーの適合性を検証する (Authorization: Bearer または X-Admin-Secret)
+func verifyAdmin(adminHandler *AdminHandler, authHeader string, adminSecret ...string) bool {
 	if adminHandler == nil {
 		return false
 	}
 	if authHeader != "" && adminHandler.VerifyKey(authHeader) {
+		return true
+	}
+	if len(adminSecret) > 0 && strings.TrimSpace(adminSecret[0]) != "" && adminHandler.VerifyKey(adminSecret[0]) {
 		return true
 	}
 	return false
@@ -696,7 +707,7 @@ func SetupHumaAPI(
 			{"AdminAuth": {}},
 		},
 	}, func(ctx context.Context, input *AdminUsageInput) (*AdminUsageOutput, error) {
-		if !verifyAdmin(adminHandler, input.Authorization) {
+		if !verifyAdmin(adminHandler, input.Authorization, input.AdminSecret) {
 			return nil, huma.Error401Unauthorized("Invalid or missing admin API key")
 		}
 		report, err := adminHandler.UseCase().GetMonthlyUsage(ctx, input.ServiceID, input.Month)
@@ -718,7 +729,7 @@ func SetupHumaAPI(
 			{"AdminAuth": {}},
 		},
 	}, func(ctx context.Context, input *AdminLimitsInput) (*AdminLimitsOutput, error) {
-		if !verifyAdmin(adminHandler, input.Authorization) {
+		if !verifyAdmin(adminHandler, input.Authorization, input.AdminSecret) {
 			return nil, huma.Error401Unauthorized("Invalid or missing admin API key")
 		}
 		if err := adminHandler.UseCase().SetTenantLimit(ctx, &input.Body); err != nil {
@@ -742,7 +753,7 @@ func SetupHumaAPI(
 			{"AdminAuth": {}},
 		},
 	}, func(ctx context.Context, input *AdminRunJobInput) (*AdminRunJobOutput, error) {
-		if !verifyAdmin(adminHandler, input.Authorization) {
+		if !verifyAdmin(adminHandler, input.Authorization, input.AdminSecret) {
 			return nil, huma.Error401Unauthorized("Invalid or missing admin API key")
 		}
 		if adminHandler == nil || adminHandler.BatchUseCase() == nil {
@@ -784,8 +795,9 @@ func SetupHumaAPI(
 		},
 	}, func(ctx context.Context, input *struct {
 		Authorization string `header:"Authorization" doc:"管理者用マスター API キー (Bearer 形式)" example:"Bearer sk-admin-master-key"`
+		AdminSecret   string `header:"X-Admin-Secret" doc:"管理者用マスター API キー (X-Admin-Secret 互換ヘッダー)"`
 	}) (*AdminRunJobOutput, error) {
-		if !verifyAdmin(adminHandler, input.Authorization) {
+		if !verifyAdmin(adminHandler, input.Authorization, input.AdminSecret) {
 			return nil, huma.Error401Unauthorized("Invalid or missing admin API key")
 		}
 		if adminHandler == nil || adminHandler.BatchUseCase() == nil {
@@ -814,7 +826,7 @@ func SetupHumaAPI(
 			{"AdminAuth": {}},
 		},
 	}, func(ctx context.Context, input *AdminListNotificationsInput) (*AdminListNotificationsOutput, error) {
-		if !verifyAdmin(adminHandler, input.Authorization) {
+		if !verifyAdmin(adminHandler, input.Authorization, input.AdminSecret) {
 			return nil, huma.Error401Unauthorized("Invalid or missing admin API key")
 		}
 		if adminHandler == nil || adminHandler.UseCase() == nil {
@@ -847,7 +859,7 @@ func SetupHumaAPI(
 			{"AdminAuth": {}},
 		},
 	}, func(ctx context.Context, input *AdminDeleteTenantInput) (*AdminDeleteTenantOutput, error) {
-		if !verifyAdmin(adminHandler, input.Authorization) {
+		if !verifyAdmin(adminHandler, input.Authorization, input.AdminSecret) {
 			return nil, huma.Error401Unauthorized("Invalid or missing admin API key")
 		}
 		if adminHandler == nil || adminHandler.UseCase() == nil {
@@ -878,7 +890,7 @@ func SetupHumaAPI(
 			{"AdminAuth": {}},
 		},
 	}, func(ctx context.Context, input *AdminDeleteServiceInput) (*AdminDeleteServiceOutput, error) {
-		if !verifyAdmin(adminHandler, input.Authorization) {
+		if !verifyAdmin(adminHandler, input.Authorization, input.AdminSecret) {
 			return nil, huma.Error401Unauthorized("Invalid or missing admin API key")
 		}
 		if adminHandler == nil || adminHandler.UseCase() == nil {
@@ -908,7 +920,7 @@ func SetupHumaAPI(
 			{"AdminAuth": {}},
 		},
 	}, func(ctx context.Context, input *AdminListServicesInput) (*AdminListServicesOutput, error) {
-		if !verifyAdmin(adminHandler, input.Authorization) {
+		if !verifyAdmin(adminHandler, input.Authorization, input.AdminSecret) {
 			return nil, huma.Error401Unauthorized("Invalid or missing admin API key")
 		}
 		if adminHandler == nil || adminHandler.UseCase() == nil {
@@ -940,7 +952,7 @@ func SetupHumaAPI(
 			{"AdminAuth": {}},
 		},
 	}, func(ctx context.Context, input *AdminListTenantsInput) (*AdminListTenantsOutput, error) {
-		if !verifyAdmin(adminHandler, input.Authorization) {
+		if !verifyAdmin(adminHandler, input.Authorization, input.AdminSecret) {
 			return nil, huma.Error401Unauthorized("Invalid or missing admin API key")
 		}
 		if adminHandler == nil || adminHandler.UseCase() == nil {
