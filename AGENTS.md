@@ -205,14 +205,14 @@ Auth: None.
 | `SQLITE_PATH` | `./data/kura.db` | SQLite DB file path |
 | `AWS_REGION` | `ap-northeast-1` | AWS region for DynamoDB / Bedrock fallback |
 | `DYNAMODB_TABLE_NAME` | `KuraUsage` | DynamoDB table name |
-| `DYNAMODB_ENDPOINT` | `""` | Custom DynamoDB endpoint URL |
+| `DYNAMODB_ENDPOINT` | `""` | Custom DynamoDB endpoint URL (aliases: `AWS_ENDPOINT_URL_DYNAMODB`, `AWS_ENDPOINT_URL`) |
 | `COSMOSDB_ENDPOINT` | `""` | Cosmos DB endpoint |
 | `COSMOSDB_KEY` | `""` | Cosmos DB key |
 | `COSMOSDB_CONNECTION_STRING` | `""` | Cosmos DB connection string |
 | `COSMOSDB_DATABASE` | `kura` | Cosmos DB database |
 | `COSMOSDB_CONTAINER` | `usage` | Cosmos DB container |
 | `FIRESTORE_PROJECT_ID` | `""` | GCP Firestore project ID |
-| `FIRESTORE_DATABASE` | `(default)` | GCP Firestore database ID |
+| `FIRESTORE_DATABASE_ID` | `(default)` | GCP Firestore database ID (alias: `FIRESTORE_DATABASE`) |
 | `VALKEY_URL` | `""` (fallback `REDIS_URL`) | Valkey/Redis URL |
 | `REDIS_URL` | `""` | Redis URL fallback |
 | `CACHE_ENABLED` | `true` | Bypassed when `COST_STORE=sqlite` |
