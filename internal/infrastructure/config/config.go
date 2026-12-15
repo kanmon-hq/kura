@@ -5,6 +5,7 @@ import (
 	"log"
 	"os"
 	"strconv"
+	"strings"
 )
 
 // Config は Kura の全体設定構造体
@@ -46,6 +47,7 @@ type Config struct {
 	EnableInternalCron             bool
 	DocsPath                       string
 	OpenAPIPath                    string
+	CORSAllowedOrigins             []string
 	EnforceTollgateAuth            bool
 
 	// Gateway Shared Secret Verification
@@ -102,6 +104,7 @@ func Load() *Config {
 		EnableInternalCron:             getEnvAsBool("ENABLE_INTERNAL_CRON", true),
 		DocsPath:                       getEnvPath("DOCS_PATH", "/docs"),       // 空文字または "none"/"off" で無効化
 		OpenAPIPath:                    getEnvPath("OPENAPI_PATH", "/openapi"), // 空文字または "none"/"off" で無効化
+		CORSAllowedOrigins:             parseCORSAllowedOrigins(os.Getenv("CORS_ALLOWED_ORIGINS")),
 		EnforceTollgateAuth:            getEnvAsBool("ENFORCE_TOLLGATE_AUTH", false),
 
 		// Gateway Shared Secret Verification
@@ -195,4 +198,38 @@ func getEnvAsInt(key string, defaultVal int) int {
 		return defaultVal
 	}
 	return val
+}
+
+func parseCORSAllowedOrigins(raw string) []string {
+	return splitUniqueCSV(func(v string) string {
+		if v != "*" {
+			return strings.TrimRight(v, "/")
+		}
+		return v
+	}, raw)
+}
+
+func splitUniqueCSV(normalize func(string) string, raws ...string) []string {
+	seen := make(map[string]struct{})
+	var out []string
+	for _, raw := range raws {
+		if strings.TrimSpace(raw) == "" {
+			continue
+		}
+		for _, part := range strings.Split(raw, ",") {
+			v := strings.TrimSpace(part)
+			if normalize != nil {
+				v = normalize(v)
+			}
+			if v == "" {
+				continue
+			}
+			if _, exists := seen[v]; exists {
+				continue
+			}
+			seen[v] = struct{}{}
+			out = append(out, v)
+		}
+	}
+	return out
 }

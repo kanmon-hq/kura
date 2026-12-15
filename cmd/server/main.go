@@ -218,7 +218,7 @@ func main() {
 
 	server := &http.Server{
 		Addr:              ":" + cfg.Port,
-		Handler:           delivery.CORSMiddleware(mux),
+		Handler:           delivery.CORSMiddleware(cfg.CORSAllowedOrigins, mux),
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       120 * time.Second,
 	}

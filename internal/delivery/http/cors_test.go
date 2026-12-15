@@ -6,58 +6,68 @@ import (
 	"testing"
 )
 
-func TestCORSMiddleware(t *testing.T) {
-	middleware := CORSMiddleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+func TestCORSMiddlewareDisabledWhenEmpty(t *testing.T) {
+	middleware := CORSMiddleware(nil, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
-		w.Write([]byte("next handler called"))
 	}))
 
-	t.Run("OPTIONS request", func(t *testing.T) {
-		req := httptest.NewRequest(http.MethodOptions, "/", nil)
-		rec := httptest.NewRecorder()
-		middleware.ServeHTTP(rec, req)
+	req := httptest.NewRequest(http.MethodGet, "/v1/admin/services", nil)
+	req.Header.Set("Origin", "http://localhost:5173")
+	rec := httptest.NewRecorder()
+	middleware.ServeHTTP(rec, req)
 
-		if rec.Code != http.StatusNoContent {
-			t.Errorf("expected %d, got %d", http.StatusNoContent, rec.Code)
-		}
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d", rec.Code)
+	}
+	if got := rec.Header().Get("Access-Control-Allow-Origin"); got != "" {
+		t.Fatalf("expected no CORS header when disabled, got %q", got)
+	}
+}
 
-		if rec.Header().Get("Access-Control-Allow-Origin") != "*" {
-			t.Errorf("expected Access-Control-Allow-Origin to be *, got %s", rec.Header().Get("Access-Control-Allow-Origin"))
-		}
+func TestCORSMiddlewareWildcard(t *testing.T) {
+	middleware := CORSMiddleware([]string{"*"}, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
 
-		if rec.Header().Get("Access-Control-Allow-Methods") != "GET, POST, PUT, DELETE, OPTIONS" {
-			t.Errorf("expected Access-Control-Allow-Methods to be GET, POST, PUT, DELETE, OPTIONS, got %s", rec.Header().Get("Access-Control-Allow-Methods"))
-		}
+	req := httptest.NewRequest(http.MethodOptions, "/v1/admin/services", nil)
+	req.Header.Set("Origin", "http://localhost:5173")
+	req.Header.Set("Access-Control-Request-Method", "PATCH")
+	rec := httptest.NewRecorder()
+	middleware.ServeHTTP(rec, req)
 
-		expectedHeaders := "Authorization, X-Admin-API-Key, X-Admin-Key, Content-Type, Accept, Origin, User-Agent, X-Requested-With"
-		if rec.Header().Get("Access-Control-Allow-Headers") != expectedHeaders {
-			t.Errorf("expected Access-Control-Allow-Headers to be %s, got %s", expectedHeaders, rec.Header().Get("Access-Control-Allow-Headers"))
-		}
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("expected 204, got %d", rec.Code)
+	}
+	if got := rec.Header().Get("Access-Control-Allow-Origin"); got != "*" {
+		t.Fatalf("expected *, got %q", got)
+	}
+}
 
-		if rec.Header().Get("Access-Control-Max-Age") != "86400" {
-			t.Errorf("expected Access-Control-Max-Age to be 86400, got %s", rec.Header().Get("Access-Control-Max-Age"))
-		}
+func TestCORSMiddlewareAllowedOriginAndRejection(t *testing.T) {
+	middleware := CORSMiddleware([]string{"http://localhost:5173"}, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
 
-		if rec.Body.String() != "" {
-			t.Errorf("expected empty body, got %s", rec.Body.String())
-		}
-	})
+	// Allowed preflight
+	reqOK := httptest.NewRequest(http.MethodOptions, "/v1/admin/services", nil)
+	reqOK.Header.Set("Origin", "http://localhost:5173")
+	reqOK.Header.Set("Access-Control-Request-Method", "GET")
+	recOK := httptest.NewRecorder()
+	middleware.ServeHTTP(recOK, reqOK)
+	if recOK.Code != http.StatusNoContent {
+		t.Fatalf("expected 204, got %d", recOK.Code)
+	}
+	if got := recOK.Header().Get("Access-Control-Allow-Origin"); got != "http://localhost:5173" {
+		t.Fatalf("expected http://localhost:5173, got %q", got)
+	}
 
-	t.Run("GET request", func(t *testing.T) {
-		req := httptest.NewRequest(http.MethodGet, "/", nil)
-		rec := httptest.NewRecorder()
-		middleware.ServeHTTP(rec, req)
-
-		if rec.Code != http.StatusOK {
-			t.Errorf("expected %d, got %d", http.StatusOK, rec.Code)
-		}
-
-		if rec.Header().Get("Access-Control-Allow-Origin") != "*" {
-			t.Errorf("expected Access-Control-Allow-Origin to be *, got %s", rec.Header().Get("Access-Control-Allow-Origin"))
-		}
-
-		if rec.Body.String() != "next handler called" {
-			t.Errorf("expected next handler called, got %s", rec.Body.String())
-		}
-	})
+	// Disallowed preflight -> 403
+	reqDeny := httptest.NewRequest(http.MethodOptions, "/v1/admin/services", nil)
+	reqDeny.Header.Set("Origin", "https://evil.example.com")
+	reqDeny.Header.Set("Access-Control-Request-Method", "GET")
+	recDeny := httptest.NewRecorder()
+	middleware.ServeHTTP(recDeny, reqDeny)
+	if recDeny.Code != http.StatusForbidden {
+		t.Fatalf("expected 403, got %d", recDeny.Code)
+	}
 }
